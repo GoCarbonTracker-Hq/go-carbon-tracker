@@ -414,8 +414,9 @@ def _heading_units(reading: dict, t: int, cells: list) -> list:
              and not any(b0 <= (min(w["top"] for w in ln) + max(w["bottom"] for w in ln)) / 2 <= b1 for b0, b1 in figure_rows)]
     out, run = [], []
     for ln in sorted(lines, key=lambda ln: min(w["top"] for w in ln)) + [None]:
-        if run and (ln is None or min(w["top"] for w in ln) - max(w["bottom"] for w in run[-1]) >= 4):
-            text = " ".join(w["text"] for r in run for w in r)
+        text = " ".join(w["text"] for r in run for w in r)
+        # a line joins the one above only while that one has a bracket still open: "(in metric" / "tonnes)"
+        if run and (ln is None or text.count("(") <= text.count(")") or min(w["top"] for w in ln) - max(w["bottom"] for w in run[-1]) >= 4):
             u = _bracket_unit(text) if re.search(r"\(\s*in\s[^()]*\)\s*$", text) else None  # the heading ends in "(in <unit>)"
             if u:
                 out.append((max(w["bottom"] for w in run[-1]), u))
