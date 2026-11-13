@@ -284,12 +284,15 @@ def _parent(prev: list | None, prev_head: list, cur: list | None) -> list:
         return []
     x = min(w["x0"] for w in cur)
 
+    def one_line(ws):  # all words at one height; _lines also cuts a line at a wide gap
+        return max(w["top"] for w in ws) - min(w["top"] for w in ws) < 3
+
     def under(tail):
         return abs(min(w["x0"] for w in tail) - x) <= 3 and max(w["x1"] for w in cur) <= max(w["x1"] for w in tail) + 3
     if prev_head:
-        return prev_head if under(prev) and len(_lines(cur)) == 1 else []
+        return prev_head if under(prev) and one_line(cur) else []
     head, tail = [w for w in prev if w["x1"] <= x], [w for w in prev if w["x1"] > x]
-    if not head or not tail or len(tail) > 2 or not under(tail) or len(_lines(prev)) > 1 or len(_lines(cur)) > 1 \
+    if not head or not tail or len(tail) > 2 or not under(tail) or not one_line(prev) or not one_line(cur) \
             or all(BULLET.fullmatch(w["text"]) for w in head):
         return []
     return head

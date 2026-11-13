@@ -345,6 +345,16 @@ def test_word_label_wrong_parent_cases_stay_short():
     assert out["t0r6c0"] == "Total"
 
 
+def test_word_label_two_line_row_above_gives_no_parent():
+    """3.13 run 1 read-back: words of two lines in the row above ("4 Industrial ... / Consumer Services") are no parent."""
+    r = _word_table([
+        [("4", 20, 30), ("Industrial", 60, 100), ("Services", 150, 180)],
+        [("Total", 150, 178)]])
+    r["words"][1]["top"], r["words"][1]["bottom"] = 100.0, 110.0  # "Industrial" printed a line higher
+    r["words"][0]["top"], r["words"][0]["bottom"] = 100.0, 110.0
+    assert _labels(r)["t0r1c0"] == "Total"
+
+
 def test_cell_label_bullet_indicator_and_slash_category_are_not_sub_lines():
     """3.13 run 1 read-back: "II." is a bullet, not an indicator; a currency pair is a value, not a category."""
     out = _cell_claims(_cell_table([
