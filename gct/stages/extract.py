@@ -10,7 +10,7 @@ from gct.stages.read import lines as _lines
 from gct.workspace import registry, runs, store
 
 METHOD = "rung1-rules"
-RULES_VERSION = 11
+RULES_VERSION = 12
 READ_FIRST = "read it first: gct read"
 RETRY = "Run gct extract again. Pages already extracted are not extracted twice."
 
@@ -52,6 +52,7 @@ FOOTNOTE_RE = re.compile(r"^[\*#†\^]+$|^\([a-g]\)$", re.I)
 HEADER_BAND = 30
 WORD_GAP = 6
 BOUNDARY = re.compile(r"(?:standalone|consolidated)\*?", re.I)
+BULLET = re.compile(r"\(?(?:[ivxlcdm]+|\d+|[a-z])[.)]?", re.I)  # an item number or letter: "II.", "(iv)", "4", "a."
 DASHES = ("-", "–", "—")  # a dash cell is empty, never a row label (Tata AR p134 row 5: "-", "-", "699.80")
 # A comparison year: the period right after a comparison phrase, for every text figure. No change-word gate: Tata AR
 # p135 prints "volumes have decreased by" and "12% as compared to FY23." on two lines.
@@ -250,8 +251,8 @@ def _headers(reading: dict, t: int, spans: list) -> dict:
     return out
 
 
-def _row_label(reading: dict, t: int, cells_row: list) -> str | None:
-    """The words left of table t whose vertical centre falls inside the row's cell band."""
+def _row_words(reading: dict, cells_row: list) -> list | None:
+    """The words left of the table whose vertical centre falls inside the row's cell band, in reading order."""
     boxes = [c for c in cells_row if c]
     if not boxes:
         return None
@@ -263,8 +264,62 @@ def _row_label(reading: dict, t: int, cells_row: list) -> str | None:
     if not wording:
         return None
     end = max(w["x1"] for w in wording)
-    left = [w for w in left if w["x0"] < end]
-    return _clean(" ".join(w["text"] for line in _lines(left) for w in line)) or None
+    return [w for line in _lines([w for w in left if w["x0"] < end]) for w in line]
+
+
+def _words_label(words: list | None) -> str | None:
+    return _clean(" ".join(w["text"] for w in words)) or None if words else None
+
+
+def _row_label(reading: dict, t: int, cells_row: list) -> str | None:
+    """The words left of table t whose vertical centre falls inside the row's cell band."""
+    return _words_label(_row_words(reading, cells_row))
+
+
+def _parent(prev: list | None, prev_head: list, cur: list | None) -> list:
+    """3.13: the parent words of a sub-line ("Workers") printed under the last one or two words of the single-line row
+    above ("... injuries Employees"), when that row has words left of that column. The row above may itself be a
+    sub-line (its parent is then the parent). Anything else, a bullet-only head included, has no parent: []."""
+    if not prev or not cur:
+        return []
+    x = min(w["x0"] for w in cur)
+
+    def one_line(ws):  # all words at one height; _lines also cuts a line at a wide gap
+        return max(w["top"] for w in ws) - min(w["top"] for w in ws) < 3
+
+    def under(tail):
+        return abs(min(w["x0"] for w in tail) - x) <= 3 and max(w["x1"] for w in cur) <= max(w["x1"] for w in tail) + 3
+    if prev_head:
+        return prev_head if under(prev) and one_line(cur) else []
+    head, tail = [w for w in prev if w["x1"] <= x], [w for w in prev if w["x1"] > x]
+    if not head or not tail or len(tail) > 2 or not under(tail) or not one_line(prev) or not one_line(cur) \
+            or all(BULLET.fullmatch(w["text"]) for w in head):
+        return []
+    return head
+
+
+def _cell_labels(rows: list) -> dict:
+    """3.13: {row: (category column, label)} for tables printing an indicator cell and a category cell, with
+    the indicator cell left empty on the sub-lines below. The sub-line takes the indicator of the nearest row above that printed
+    one; a row with no category text, or a new indicator without one, ends the carry. A table without any sub-line gets none."""
+    def text(s):
+        return bool(s) and s not in DASHES and not _cell_figure(s) and not _is_unit_cell(s)
+
+    def category(s):  # a short plain word or two; a Yes/No answer or anything with a digit is a value, not a category
+        return text(s) and not re.search(r"\d|/", s) and len(s.split()) <= 4 and not re.fullmatch(r"(?i)yes|no|n/?a|nil|none|unit|units|uom", s)
+    out, subs, ind = {}, False, None
+    for r in range(1, len(rows)):
+        row = [_clean(c) for c in rows[r]]
+        at = None if any("\n" in (c or "") for c in rows[r]) else next((c for c, s in enumerate(row) if s), None)
+        if at is not None and ind and at == ind[0] + 1 and category(row[at]):
+            out[r] = (at, f"{ind[1]} {row[at]}")
+            subs = True
+        elif at is not None and at + 1 < len(row) and text(row[at]) and not BULLET.fullmatch(row[at]) and category(row[at + 1]):
+            ind = (at, row[at])
+            out[r] = (at + 1, f"{row[at]} {row[at + 1]}")
+        else:
+            ind = None
+    return out if subs else {}
 
 
 def _clean_metric_part(text: str | None) -> str | None:
@@ -358,6 +413,8 @@ def _table_claims(reading: dict):
                 if table_default_unit:
                     break
 
+        _joined = _cell_labels(raw_rows)
+        prev_words, prev_head = None, []  # the words left of the table on the row above, for a sub-line that takes its parent
         for r, row in enumerate(raw_rows):
             cell_lines = [(c or "").split("\n") for c in row]
             max_l = max((len(cl) for cl in cell_lines), default=1)
@@ -387,11 +444,22 @@ def _table_claims(reading: dict):
                                 break
                         at = c
                         break
-                label = sub_row[at] if at is not None else (_row_label(reading, t, cells[r]) if r < len(cells) else None)
-                row_unit = _extract_unit(raw_sub_row[at]) if at is not None else _extract_unit(label)
+                joined = _joined.get(r) if max_l == 1 else None
+                if joined:
+                    at, label = joined
+                elif at is not None:
+                    label = sub_row[at]
+                    # a one-cell row ("Nil") has its words left of the table; keep them as the row above for the next sub-line
+                    prev_words, prev_head = (_row_words(reading, cells[r]) if len(row) == 1 and r < len(cells) else None), []
+                else:
+                    own = _row_words(reading, cells[r]) if r < len(cells) else None
+                    prev_head = _parent(prev_words, prev_head, own)
+                    prev_words = own
+                    label = _words_label(prev_head + own) if own else None
+                row_unit = _extract_unit(raw_sub_row[at]) if at is not None and not joined else _extract_unit(label)
                 lab, lab_unit = (label, None) if at is not None or row_unit else _split_trailing_unit(label)
                 for c in range(len(sub_row)):
-                    if c == at or c in unit_cols:
+                    if c == at or c in unit_cols or (joined and c < at):  # the cells before a joined category are label
                         continue
                     fig = _cell_figure(sub_row[c])
                     val_str = None
