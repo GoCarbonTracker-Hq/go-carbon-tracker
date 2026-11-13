@@ -459,7 +459,7 @@ def _table_claims(reading: dict):
                 row_unit = _extract_unit(raw_sub_row[at]) if at is not None and not joined else _extract_unit(label)
                 lab, lab_unit = (label, None) if at is not None or row_unit else _split_trailing_unit(label)
                 for c in range(len(sub_row)):
-                    if c == at or c in unit_cols:
+                    if c == at or c in unit_cols or (joined and c < at):  # the cells before a joined category are label
                         continue
                     fig = _cell_figure(sub_row[c])
                     val_str = None

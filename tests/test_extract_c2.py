@@ -268,7 +268,7 @@ def test_cell_label_category_is_not_a_claim():
     """3.13 AC 2: the category word is part of the label and is no longer stored as a value."""
     out = _cell_claims(_cell_table([
         ["Indicator", "Category", "FY25"], ["Falls", "Staff", "3"], ["", "Contractors", "4"]]))
-    assert not [c for c in out.values() if c["value_text"] in ("Staff", "Contractors")]
+    assert not [c for c in out.values() if c["value_text"] in ("Staff", "Contractors", "Falls")]  # nor the indicator
     assert {"t0r1c2", "t0r2c2"} <= set(out)
 
 
