@@ -239,5 +239,110 @@ def test_unit_after_label_yields_to_existing_sources():
     assert c["unit_text"] == "kg" and c["metric_text"] == "Waste Metric tonnes of CO 2"
 
 
-def test_rules_version_is_11():
-    assert extract.RULES_VERSION == 11
+def _cell_table(rows, y0=100.0, x0=20.0):
+    """A table of text cells (100 wide, 30 tall), no words on the page."""
+    cells = [[[x0 + 100 * c, y0 + 30 * r, x0 + 100 * (c + 1), y0 + 30 * (r + 1)] for c in range(len(row))]
+             for r, row in enumerate(rows)]
+    return {"bbox": [x0, y0, x0 + 100 * len(rows[0]), y0 + 30 * len(rows)], "rows": rows, "cells": cells}
+
+
+def _cell_claims(*tables):
+    return {c["locator"]: c for c in extract.rules({"height": 792, "width": 612, "words": [], "tables": list(tables)})}
+
+
+def test_cell_label_sub_line_keeps_its_indicator_and_category():
+    """3.13 AC 1: indicator cell + category cell make the label; an empty indicator cell carries the one above."""
+    out = _cell_claims(_cell_table([
+        ["Indicator", "Category", "FY25"],
+        ["Falls", "Staff", "3"], ["", "Contractors", "4"],
+        ["Burns", "Staff", "0"], ["", "Contractors", "1"], ["", "Visitors", "2"]]))
+    assert out["t0r1c2"]["metric_text"].startswith("Falls Staff")
+    assert out["t0r2c2"]["metric_text"].startswith("Falls Contractors")
+    assert out["t0r3c2"]["metric_text"].startswith("Burns Staff")
+    assert out["t0r4c2"]["metric_text"].startswith("Burns Contractors")
+    assert out["t0r5c2"]["metric_text"].startswith("Burns Visitors")  # one level deep, the parent stays the indicator
+    assert "Falls" not in out["t0r4c2"]["metric_text"]
+
+
+def test_cell_label_category_is_not_a_claim():
+    """3.13 AC 2: the category word is part of the label and is no longer stored as a value."""
+    out = _cell_claims(_cell_table([
+        ["Indicator", "Category", "FY25"], ["Falls", "Staff", "3"], ["", "Contractors", "4"]]))
+    assert not [c for c in out.values() if c["value_text"] in ("Staff", "Contractors")]
+    assert {"t0r1c2", "t0r2c2"} <= set(out)
+
+
+def test_cell_label_carry_stops_where_the_page_stops_it():
+    """3.13 AC 4: a heading row, a row without a category and a new table end the carry."""
+    out = _cell_claims(
+        _cell_table([["Indicator", "Category", "FY25"],
+                     ["Falls", "Staff", "3"], ["Heading", "", ""], ["", "Contractors", "4"],
+                     ["Burns", "Staff", "5"], ["", "", "9"], ["", "Visitors", "6"]]),
+        _cell_table([["", "Category", "FY25"], ["", "Staff", "7"]], y0=400.0))
+    assert out["t0r3c2"]["metric_text"] == "Contractors"  # after a heading row: today's label, no parent
+    assert out["t0r6c2"]["metric_text"] == "Visitors"      # after a row without category text
+    assert out["t1r1c2"]["metric_text"] == "Staff"         # a parent never crosses a table boundary
+
+
+def test_cell_label_needs_a_sub_line_table():
+    """3.13: a text column is joined into the label only in a table that has sub-lines; a Yes cell stays a value."""
+    out = _cell_claims(_cell_table([
+        ["Policy", "Answer", "FY25"], ["Water policy", "Yes", "3"], ["Energy policy", "Published widely", "4"]]))
+    assert out["t0r1c1"]["value_text"] == "Yes" and out["t0r1c1"]["metric_text"].startswith("Water policy")
+    assert out["t0r2c2"]["metric_text"].startswith("Energy policy") and "Published" not in out["t0r2c2"]["metric_text"]
+
+
+def _word_table(lines, values=None):
+    """lines: [(text, x0, x1)] per row, several words on one row allowed; one figure cell per row at x 400 to 470."""
+    words, rows, cells = [], [], []
+    for i, ws in enumerate(lines):
+        for text, x0, x1 in ws:
+            words.append({"text": text, "x0": x0, "x1": x1, "top": 105.0 + 30 * i, "bottom": 115.0 + 30 * i})
+        rows.append([values[i] if values else str(10 + i)])
+        cells.append([[400.0, 100.0 + 30 * i, 470.0, 130.0 + 30 * i]])
+    return {"height": 792, "width": 612, "words": words,
+            "tables": [{"bbox": [400, 100, 470, 100 + 30 * len(lines)], "rows": rows, "cells": cells}]}
+
+
+def _labels(reading):
+    return {c["locator"]: c["metric_text"] for c in extract.rules(reading)}
+
+
+def test_word_label_sub_line_under_the_last_word_keeps_the_parent():
+    """3.13 AC 3: words sitting under the last word of the row above, which has words left of that column."""
+    out = _labels(_word_table([
+        [("Total", 20, 45), ("injuries", 48, 90), ("Staff", 150, 180)],
+        [("Workers", 150, 178)],
+        [("Fatalities", 20, 70), ("Staff", 150, 180)],
+        [("Workers", 150, 178)],
+        [("Others", 150, 175)]]))
+    assert out["t0r1c0"] == "Total injuries Workers"
+    assert out["t0r3c0"] == "Fatalities Workers"
+    assert out["t0r4c0"] == "Fatalities Others"  # the parent is the row that printed its own indicator
+    assert out["t0r0c0"] == "Total injuries Staff"
+
+
+def test_word_label_parent_survives_a_nil_row_above():
+    """3.13: the row above printed Nil (a word in the one cell); its label words still give the parent."""
+    out = _labels(_word_table([
+        [("No.", 20, 40), ("of", 43, 55), ("fatalities", 58, 100), ("Staff", 150, 180)],
+        [("Workers", 150, 178)]], values=["Nil", "1"]))
+    assert out["t0r1c0"].startswith("No. of fatalities Workers")  # the rest is the header cell "Nil" joining, as before
+
+
+def test_word_label_is_unchanged_when_the_sub_line_is_not_one():
+    """3.13 AC 3/4: no parent from a row without words left of the column, a wrapped line, or a wider label."""
+    out = _labels(_word_table([
+        [("Fatalities", 20, 70)],
+        [("Workers", 150, 178)],                         # row above has nothing in that column
+        [("Total", 20, 45), ("Staff", 150, 180)],
+        [("hours", 20, 50), ("Workers", 150, 178)],      # flush-left words: a wrapped line, not a sub-line
+        [("Contract", 150, 190), ("labour", 193, 225)],  # wider than the word above it
+        [("Staff", 150, 180)]]))
+    assert out["t0r1c0"] == "Workers"
+    assert out["t0r3c0"] == "hours Workers"
+    assert out["t0r4c0"] == "Contract labour"
+
+
+def test_rules_version_is_12():
+    assert extract.RULES_VERSION == 12
