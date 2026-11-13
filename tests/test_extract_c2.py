@@ -160,3 +160,84 @@ def test_dated_period_header_never_joins_the_metric_text():
     assert extract._clean_metric_part("As at March 31, 2025") is None
     assert extract._clean_metric_part("Year ended 31 Mar 2024") is None
     assert extract._clean_metric_part("Marine waste") == "Marine waste"
+
+
+def _label_reading(label_words, rows, cells, extra_cols=None):
+    """A one-table page whose row label sits left of the table as loose words (no label cell)."""
+    words, x = [], 20.0
+    for w in label_words:
+        if w == "2":  # a subscript starts inside the box of the word before it, as on the real pages
+            x -= 4
+        words.append({"text": w, "x0": x, "x1": x + 5 * len(w), "top": 105.0, "bottom": 115.0})
+        x += 5 * len(w) + 3
+    return {"height": 792, "width": 612, "words": words,
+            "tables": [{"bbox": [300, 100, 400, 130], "rows": rows, "cells": cells}]}
+
+
+def _one(label, row=("43,754",)):
+    cells = [[[300.0 + 100 * i, 100.0, 400.0 + 100 * i, 130.0] for i in range(len(row))]]
+    return list(extract.rules(_label_reading(label.split(), [list(row)], cells)))[0]
+
+
+def test_unit_printed_after_row_label_is_the_claims_unit():
+    """3.12: the unit words end the label; they move to unit_text and leave metric_text."""
+    from gct.stages import match
+    c = _one("Total Scope 1 emissions# Metric tonnes of CO 2")
+    assert c["unit_text"] == "Metric tonnes of CO 2"
+    assert c["metric_text"] == "Total Scope 1 emissions#"
+    assert match.unit_of(c["unit_text"], None)[0] == "tco2"
+    c = _one("Total Scope 1 emissions tCOe 2")
+    assert (c["unit_text"], c["metric_text"]) == ("tCOe 2", "Total Scope 1 emissions")
+    assert match.unit_of(c["unit_text"], None)[0] == "tco2e"
+    c = _one("Total Scope 2 emissions tCO 2")
+    assert (c["unit_text"], c["metric_text"]) == ("tCO 2", "Total Scope 2 emissions")
+    assert match.unit_of(c["unit_text"], None)[0] == "tco2"
+
+
+def test_unit_after_label_in_parallel_columns_block():
+    """3.12: the second row-unit site (parallel numeric columns right of the table) behaves the same."""
+    words = [{"text": t, "x0": x, "x1": x + 30, "top": 135.0, "bottom": 145.0}
+             for t, x in (("Total", 20.0), ("emissions", 55.0), ("tCO", 120.0), ("2", 145.0))]
+    words += [{"text": "FY", "x0": 420.0, "x1": 435.0, "top": 85.0, "bottom": 95.0},
+              {"text": "25", "x0": 438.0, "x1": 450.0, "top": 85.0, "bottom": 95.0},
+              {"text": "77", "x0": 420.0, "x1": 435.0, "top": 135.0, "bottom": 145.0}]
+    reading = {"height": 792, "width": 612, "words": words, "tables": [{
+        "bbox": [300, 100, 400, 160], "rows": [["h"], ["5"]],
+        "cells": [[[300.0, 100.0, 400.0, 130.0]], [[300.0, 130.0, 400.0, 160.0]]]}]}
+    par = [c for c in extract.rules(reading) if c["locator"] == "t0r1c1"]
+    assert par and par[0]["value_text"] == "77"
+    assert par[0]["unit_text"] == "tCO 2"
+    assert par[0]["metric_text"] == "Total emissions"
+
+
+def test_unit_after_label_changes_nothing_else():
+    # no known unit at the end: label unchanged, unit stays empty
+    c = _one("Number of employees")
+    assert c["unit_text"] is None and c["metric_text"] == "Number of employees"
+    # a one-letter ending is not tonnes
+    for lab in ("Plant T", "Vitamin t"):  # _row_label already drops a lone unit word, so test the helper
+        assert extract._split_trailing_unit(lab) == (lab, None)
+    # the tail of a parenthesis cut across lines ("(GJ/ ₹)") is not a unit: the label keeps it whole
+    lab = "Energy intensity per rupee (GJ/ ₹)"
+    assert extract._split_trailing_unit(lab) == (lab, None)
+    assert extract._split_trailing_unit("Waste in tonnes") == ("Waste", "in tonnes")
+    # the label is only the unit: left whole, unit empty
+    c = _one("tCO 2")
+    assert c["unit_text"] is None and c["metric_text"] == "tCO 2"
+    # a unit that already came from the parentheses wins and the label is untouched
+    c = _one("Heat (GJ) Metric tonnes of CO 2")
+    assert c["unit_text"] == "GJ" and c["metric_text"] == "Heat (GJ) Metric tonnes of CO 2"
+
+
+def test_unit_after_label_yields_to_existing_sources():
+    # figure suffix and unit column keep their unit; the label's tail stays in the label
+    cells = [[[300.0, 100.0, 400.0, 130.0], [400.0, 100.0, 500.0, 130.0]]]
+    reading = _label_reading("Waste Metric tonnes of CO 2".split(), [["12", "kg"]], cells)
+    reading["tables"][0]["bbox"] = [300, 100, 500, 130]
+    out = {c["locator"]: c for c in extract.rules(reading)}
+    c = out["t0r0c0"]
+    assert c["unit_text"] == "kg" and c["metric_text"] == "Waste Metric tonnes of CO 2"
+
+
+def test_rules_version_is_11():
+    assert extract.RULES_VERSION == 11
