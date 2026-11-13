@@ -196,7 +196,8 @@ def test_the_report_names_the_gct_version_and_where_its_commit_came_from(ws, gct
     r = gct("measure", "g2", "--gold", scored, "--seed", 1)
     first = r.out.splitlines()[0]
     assert re.fullmatch(rf"published version 1, gct {re.escape(gct_version)} commit ([0-9a-f]{{40}}(-dirty)?|unknown)"
-                        r" \((git|export|none)\), scorer version \d+", first)
+                        r" \((git|export|none)\), scorer version 3", first)
+    assert g2.SCORER_VERSION == "3"
     data = gct("measure", "g2", "--gold", scored, "--seed", 1, "--json").data
     assert list(data)[:5] == ["published_version", "gct_commit", "scorer_version", "gct_version", "gct_commit_source"]
     assert data["gct_version"] == gct_version and data["gct_commit_source"] in ("git", "export", "none")

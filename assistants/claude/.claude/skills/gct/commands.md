@@ -90,6 +90,6 @@ exits 0.
 - approve transfer NAME | options: --revoke | top: granted, provider, status
 - approve list | top: adapters, cap, spent, status
 - model list | top: adapters, path, reading_steps, status | no --workspace
-- measure g2 | required: --gold FOLDER | options: --seed SEED, --against REPORT | top: adjudication, aggregate, delta, document_types, documents, gct_commit, gold, headline, published, published_version, report_path, rows, run_id, runs, scorer_version, status, target, types, workspace
+- measure g2 | required: --gold FOLDER | options: --seed SEED, --against REPORT | top: adjudication, aggregate, delta, document_types, documents, gct_commit, gct_commit_source, gct_version, gold, published, published_version, report_path, result, rows, run_id, runs, scorer_version, status, types, workspace
 - troubleshoot export | top: files, folder, status
 - serve | options: --port PORT, --no-open | top: port, status, url

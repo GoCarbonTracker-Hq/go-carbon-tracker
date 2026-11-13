@@ -22,7 +22,7 @@ import gct
 from gct.workspace import layout, published
 from gct.workspace.layout import NOT_FOUND, REFUSED, GctError
 
-SCORER_VERSION = "2"
+SCORER_VERSION = "3"
 KINDS = ("text", "table", "figure")
 GOLD_FILES = {"text": "text.jsonl", "table": "tables.jsonl", "figure": "figures.jsonl"}
 FIELDS = ("metric", "entity", "boundary", "period")
