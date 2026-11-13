@@ -10,7 +10,7 @@ from gct.stages.read import lines as _lines
 from gct.workspace import registry, runs, store
 
 METHOD = "rung1-rules"
-RULES_VERSION = 13
+RULES_VERSION = 14
 READ_FIRST = "read it first: gct read"
 RETRY = "Run gct extract again. Pages already extracted are not extracted twice."
 
@@ -50,6 +50,7 @@ FOOTNOTE_RE = re.compile(r"^[\*#†\^]+$|^\([a-g]\)$", re.I)
 # Column headers printed above a table: lines within HEADER_BAND points of its top; words WORD_GAP points apart or
 # closer are one header. A boundary header is kept as printed and never becomes a reporting boundary (rule B2).
 HEADER_BAND = 30
+HEADING_BAND = 80  # 3.15: how far above a table its unit heading may sit, as the title band
 WORD_GAP = 6
 BOUNDARY = re.compile(r"(?:standalone|consolidated)\*?", re.I)
 BULLET = re.compile(r"\(?(?:[ivxlcdm]+|\d+|[a-z])[.)]?", re.I)  # an item number or letter: "II.", "(iv)", "4", "a."
@@ -365,6 +366,74 @@ def _clean_table_title(text: str | None) -> str | None:
     return _clean_metric_part(s)
 
 
+def _bracket_unit(text: str | None) -> str | None:
+    """3.15: the unit in a bracket of text, as printed without its leading "in", when GCT knows it as a unit
+    ("(Net)" and "(Rs.)" in running text are not the unit of a table)."""
+    from gct.stages.match import unit_of
+    u = _extract_unit(text or "")
+    u = re.sub(r"^in\s+", "", u, flags=re.I) if u else None
+    return u if u and unit_of(u, None)[2] == "unit" else None
+
+
+def _ratio(label: str | None) -> bool:
+    """3.15: no label, or a label that names a ratio, takes no unit stated once for the table."""
+    low = (label or "").lower()
+    return not low or bool(re.search(r"intensity| per |\bratio\b|%", low)) \
+        or any("/" in g for g in re.findall(r"\(([^()]*)\)", low))
+
+
+def _sibling_unit(reading: dict, t: int, rows: list, cells: list) -> str | None:
+    """3.15 shape A: the one unit that the bracketed labels of the table's word-labelled, non-ratio rows all print."""
+    units = set()
+    for r, row in enumerate(rows):
+        if r >= len(cells) or any(s and s not in DASHES and not _cell_figure(s) for s in map(_clean, row)):
+            continue
+        label = _row_label(reading, t, cells[r])
+        if not _ratio(label) and (u := _bracket_unit(label)):
+            units.add(u)
+    return units.pop() if len(units) == 1 else None
+
+
+def _heading_units(reading: dict, t: int, cells: list) -> list:
+    """3.15 shape B: [(bottom, unit)] for the heading lines of table t that print a bracket unit: words outside every
+    table and outside every row that holds a figure, in the table's column, from HEADING_BAND above its top to its
+    bottom, and below the table above it. Lines that follow each other join (a heading wraps over two lines)."""
+    x0, top, x1, bottom = reading["tables"][t]["bbox"]
+    left = [w for w in _outside(reading) if w["x1"] <= x0 and top <= (w["top"] + w["bottom"]) / 2 <= bottom]
+    # the column of the row words nearest the table (a table's figures can sit in a column of their own)
+    cols = {max(left, key=lambda w: w["x1"]).get("col", 0)} if left else \
+        {w.get("col", 0) for w in reading["words"] if _centre_in(w, (x0, top, x1, bottom))} or {0}
+    figure_rows = [(min(b[1] for b in boxes), max(b[3] for b in boxes)) for tb in reading["tables"]
+                   for texts, boxes in ((rr, [b for b in crow if b]) for rr, crow in zip(tb["rows"], tb.get("cells") or []))
+                   if boxes and any(_cell_figure(_clean(c)) for c in texts if c)]
+    above = max((o["bbox"][3] for i, o in enumerate(reading["tables"]) if i != t and o["bbox"][3] <= top), default=None)
+    lines = [ln for ln in _lines(_outside(reading)) if ln[0].get("col", 0) in cols
+             and not any(_figure(w["text"]) for w in ln)
+             and top - HEADING_BAND <= min(w["top"] for w in ln) and max(w["bottom"] for w in ln) <= bottom
+             and (above is None or min(w["top"] for w in ln) >= above)
+             and not any(b0 <= (min(w["top"] for w in ln) + max(w["bottom"] for w in ln)) / 2 <= b1 for b0, b1 in figure_rows)]
+    out, run = [], []
+    for ln in sorted(lines, key=lambda ln: min(w["top"] for w in ln)) + [None]:
+        text = " ".join(w["text"] for r in run for w in r)
+        # a line joins the one above only while that one has a bracket still open: "(in metric" / "tonnes)"
+        if run and (ln is None or text.count("(") <= text.count(")") or min(w["top"] for w in ln) - max(w["bottom"] for w in run[-1]) >= 4):
+            u = _bracket_unit(text) if re.search(r"\(\s*in\s[^()]*\)\s*$", text) else None  # the heading ends in "(in <unit>)"
+            if u:
+                out.append((max(w["bottom"] for w in run[-1]), u))
+            run = []
+        if ln is not None:
+            run.append(ln)
+    return out
+
+
+def _stated_unit(label: str | None, row_top: float | None, headings: list, sibling: str | None) -> str | None:
+    """3.15: the unit the table states once for a row that prints none: the nearest heading line above the row, else the
+    sibling rows' bracket unit; never for a ratio row."""
+    if row_top is None or _ratio(label):
+        return None
+    return next((u for bottom, u in reversed(headings) if bottom <= row_top + 4), None) or sibling
+
+
 def _table_claims(reading: dict):
     for t, table in enumerate(reading["tables"]):
         raw_rows = table["rows"]
@@ -418,6 +487,7 @@ def _table_claims(reading: dict):
                 if table_default_unit:
                     break
 
+        stated_once, headings = (_sibling_unit(reading, t, raw_rows, cells), _heading_units(reading, t, cells)) if cells else (None, [])
         _joined = _cell_labels(raw_rows)
         prev_words, prev_head = None, []  # the words left of the table on the row above, for a sub-line that takes its parent
         for r, row in enumerate(raw_rows):
@@ -487,6 +557,8 @@ def _table_claims(reading: dict):
                     tail = not unit and lab_unit  # a unit printed after the row label, only when nothing else gave one
                     unit = lab_unit if tail else unit
                     label_here = lab if tail else label
+                    if not unit and at is None and not joined and r < len(cells):
+                        unit = _stated_unit(label_here, min((b[1] for b in cells[r] if b), default=None), headings, stated_once)
 
                     # R-2, R-4: Table column header joins metric text
                     col_metric = _clean_metric_part(h_clean) if r > 0 else None
@@ -545,6 +617,8 @@ def _table_claims(reading: dict):
                     metric = label
                     if not unit and at is None:
                         metric, unit = _split_trailing_unit(label)
+                    if not unit and at is None:
+                        unit = _stated_unit(label, r_top, headings, stated_once)
                     if table_title and (not metric or table_title.lower() not in metric.lower()):
                         metric = f"{table_title} {metric}" if metric else table_title
                     for p_idx, pcol in enumerate(parallel_cols):

@@ -423,5 +423,112 @@ def test_exact_unit_header_unchanged():
     assert out["t0r1c2"]["unit_text"] == "kL" and "t0r1c1" not in out
 
 
-def test_rules_version_is_13():
-    assert extract.RULES_VERSION == 13
+def _wordline(text, y, x=20.0):
+    out = []
+    for w in text.split():
+        out.append({"text": w, "x0": x, "x1": x + 5 * len(w), "top": y, "bottom": y + 10})
+        x += 5 * len(w) + 3
+    return out
+
+
+def _stated(tables, heads=()):
+    """3.15: a page whose row labels are loose words left of each table. tables: [(top, [(label, figure), ...])];
+    heads: [(top, text)] heading lines outside every row band. Returns {label: unit_text}."""
+    words, boxes = [], []
+    for y0, rows in tables:
+        cells = [[[300.0, y0 + 12 * i, 400.0, y0 + 12 * i + 12]] for i in range(len(rows))]
+        for i, (label, fig) in enumerate(rows):
+            words += _wordline(label, y0 + 12 * i + 1) + [{"text": fig, "x0": 330.0, "x1": 360.0, "top": y0 + 12 * i + 1, "bottom": y0 + 12 * i + 11}]
+        boxes.append({"bbox": [300, y0, 400, y0 + 12 * len(rows)], "rows": [[f] for _, f in rows], "cells": cells})
+    for y, text in heads:
+        words += _wordline(text, y)
+    out = {}
+    for c in extract.rules({"height": 792, "width": 612, "words": words, "tables": boxes}):
+        if c["locator"].startswith("t"):
+            label = next(l for _, rows in tables for l, f in rows if c["metric_text"].endswith(l))
+            out[label] = c["unit_text"]
+    return out
+
+
+def test_unit_bracketed_on_sibling_rows_reaches_the_rows_without_one():
+    """3.15 shape A: Tata p63. One bracket unit on sibling rows is the unit of the rows that print none."""
+    out = _stated([(100.0, [("Total electricity consumption (A) (in GJ)", "5,32,976"), ("Total fuel consumption (B)", "7"),
+                            ("Total energy consumed (A+B+C)", "5,32,983"),
+                            ("Energy intensity per rupee of turnover (GJ/ ₹)", "0.0000026"),
+                            ("Waste ratio of the plant", "4"), ("Women (% of staff)", "12"),
+                            ("Total fuel consumption (D) (in GJ)", "9")])])
+    assert out["Total electricity consumption (A) (in GJ)"] == "GJ"
+    assert out["Total fuel consumption (B)"] == "GJ" and out["Total energy consumed (A+B+C)"] == "GJ"
+    assert out["Energy intensity per rupee of turnover (GJ/ ₹)"] is None
+    assert out["Waste ratio of the plant"] is None
+    assert out["Women (% of staff)"] is None
+
+
+def test_sibling_units_that_differ_give_nothing():
+    out = _stated([(100.0, [("Energy (in GJ)", "5"), ("Water (in kilolitres)", "6"), ("Plain row", "7")])])
+    assert out["Plain row"] is None and out["Energy (in GJ)"] == "GJ"
+
+
+def test_sibling_rule_needs_a_unit_and_leaves_an_own_unit_alone():
+    assert _stated([(100.0, [("Plain row", "7"), ("Another row", "8")])]) == {"Plain row": None, "Another row": None}
+    out = _stated([(100.0, [("Energy (in GJ)", "5"), ("Fuel", "6 kg")])])
+    assert out["Fuel"] == "kg"
+
+
+def test_heading_unit_reaches_rows_below_it_over_two_lines_and_stops_at_the_next_heading():
+    """3.15 shape B: Tata p72. The heading wraps; the bracket is on the second line. A second heading changes the unit
+    for its table; a heading with no unit between tables ends the carry."""
+    out = _stated([(120.0, [("Plastic waste (A)", "1,994"), ("Total (A+B)", "2,000"),
+                            ("Waste intensity per rupee of turnover (MT/₹)", "0.00000015")]),
+                   (190.0, [("Recycled", "73,673"), ("Total recovered", "78,369")]),
+                   (250.0, [("Incineration", "40")]),
+                   (310.0, [("Nil row", "9")])],
+                  heads=[(99.0, "Total waste generated (in metric"), (109.0, "tonnes)"),
+                         (165.0, "For each category of waste recovered (in kilolitres)"),
+                         (232.0, "Waste disposed by nature of disposal method (in metric tonnes)"),
+                         (290.0, "Something else entirely")])
+    assert out["Plastic waste (A)"] == out["Total (A+B)"] == "metric tonnes"
+    assert out["Waste intensity per rupee of turnover (MT/₹)"] is None
+    assert out["Recycled"] == out["Total recovered"] == "kilolitres"
+    assert out["Incineration"] == "metric tonnes"
+    assert out["Nil row"] is None
+
+
+def test_heading_unit_is_not_carried_from_above_another_table_or_far_away():
+    out = _stated([(120.0, [("First", "1")]), (200.0, [("Second", "2")])], heads=[(105.0, "Waste (in metric tonnes)")])
+    assert out["First"] == "metric tonnes" and out["Second"] is None
+    far = _stated([(400.0, [("Row", "1")])], heads=[(105.0, "Waste (in metric tonnes)")])
+    assert far["Row"] is None
+
+
+def test_stated_once_units_yield_to_existing_sources():
+    out = _stated([(120.0, [("Waste (in kg)", "5"), ("Other", "6")])], heads=[(105.0, "Waste generated (in metric tonnes)")])
+    assert out["Waste (in kg)"] == "kg" and out["Other"] == "metric tonnes"
+
+
+def test_a_bracket_in_running_text_is_not_a_table_unit():
+    """3.15: Mahindra p162 "(Net)" and p167 "(Rs.)" sat in prose or captions above tables of other things."""
+    out = _stated([(120.0, [("Options at the price", "44,113")])], heads=[(105.0, "Average price per share (Rs.)")])
+    assert out["Options at the price"] is None
+    out = _stated([(120.0, [("Deferred tax assets (Net)", "22,869"), ("Other row", "5")])],
+                  heads=[(105.0, "Deferred tax Assets / (Liabilities) (Net)")])
+    assert out["Other row"] is None  # the first row's own "(Net)" is the existing row-unit rule, not this story's
+    out = _stated([(120.0, [("Row", "1")])], heads=[(105.0, "Waste (in metric tonnes) as reported by the plant")])
+    assert out["Row"] is None
+
+
+def test_stated_once_unit_reaches_the_parallel_column_too():
+    """3.15: the column right of the table (the earlier-year figure on the Tata pages) takes the same unit as its row."""
+    words = _wordline("Energy (in GJ)", 101.0) + _wordline("Fuel (B)", 113.0)
+    words += [{"text": "FY", "x0": 420.0, "x1": 435.0, "top": 85.0, "bottom": 95.0}, {"text": "25", "x0": 438.0, "x1": 450.0, "top": 85.0, "bottom": 95.0},
+              {"text": "5", "x0": 330.0, "x1": 340.0, "top": 101.0, "bottom": 111.0}, {"text": "6", "x0": 330.0, "x1": 340.0, "top": 113.0, "bottom": 123.0},
+              {"text": "77", "x0": 420.0, "x1": 435.0, "top": 101.0, "bottom": 111.0}, {"text": "78", "x0": 420.0, "x1": 435.0, "top": 113.0, "bottom": 123.0}]
+    reading = {"height": 792, "width": 612, "words": words, "tables": [{
+        "bbox": [300, 100, 400, 124], "rows": [["5"], ["6"]],
+        "cells": [[[300.0, 100.0, 400.0, 112.0]], [[300.0, 112.0, 400.0, 124.0]]]}]}
+    out = {c["locator"]: c["unit_text"] for c in extract.rules(reading) if c["locator"].startswith("t0")}
+    assert out["t0r1c0"] == "GJ" and out["t0r1c1"] == "GJ"
+
+
+def test_rules_version_is_14():
+    assert extract.RULES_VERSION == 14
