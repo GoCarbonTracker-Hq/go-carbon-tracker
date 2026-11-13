@@ -380,5 +380,48 @@ def test_word_label_is_unchanged_when_the_sub_line_is_not_one():
     assert out["t0r4c0"] == "Contract labour"
 
 
-def test_rules_version_is_12():
-    assert extract.RULES_VERSION == 12
+def test_unit_header_rule():
+    """3.14: a unit column is headed unit, units, uom, or ends in the word unit(s)."""
+    for h in ("Unit", "units", "UoM", "Please specify unit", "Reporting unit", "Please specify units"):
+        assert extract._is_unit_header(h), h
+    for h in ("Unit cost", "Units sold", "Business unit name", "Community", "FY25", "", "Parameter"):
+        assert not extract._is_unit_header(h), h
+
+
+def _unit_table(head, rows):
+    return _cell_claims(_cell_table([["Parameter", head, "FY25"], *rows]))
+
+
+def test_unit_column_cell_is_the_unit_as_printed():
+    """3.14: the cell under 'Please specify unit' is the unit, known to GCT or not; it is no claim and no label part."""
+    out = _unit_table("Please specify unit", [["Total energy", "GJ - Giga Joules", "28,78,986"],
+                                             ["Water", "kL", "5"], ["Waste", "-", "7"]])
+    assert out["t0r1c2"]["unit_text"] == "GJ - Giga Joules"
+    assert out["t0r2c2"]["unit_text"] == "kL"
+    assert out["t0r3c2"]["unit_text"] is None  # a dash cell gives no unit
+    assert "t0r1c1" not in out and "t0r2c1" not in out
+    assert all("unit" not in c["metric_text"].lower() for c in out.values())
+
+
+def test_unit_column_beats_title_default_and_dash_falls_back():
+    reading = {"height": 792, "width": 612, "tables": [_cell_table([["Parameter (in Joules)", "Reporting unit", "FY25"],
+                                                                    ["Energy", "GJ - Giga Joules", "9"], ["Heat", "-", "4"]])],
+               "words": []}
+    out = {c["locator"]: c for c in extract.rules(reading)}
+    assert out["t0r1c2"]["unit_text"] == "GJ - Giga Joules"
+    assert out["t0r2c2"]["unit_text"] == "in Joules"  # the table's own default still applies
+
+
+def test_non_unit_headers_still_give_claims():
+    """3.14: 'Unit cost' is a measure column, not a unit column; its figures stay claims."""
+    out = _unit_table("Unit cost", [["Energy", "12", "9"]])
+    assert out["t0r1c1"]["value_text"] == "12" and out["t0r1c2"]["value_text"] == "9"
+
+
+def test_exact_unit_header_unchanged():
+    out = _unit_table("Unit", [["Water", "kL", "5"]])
+    assert out["t0r1c2"]["unit_text"] == "kL" and "t0r1c1" not in out
+
+
+def test_rules_version_is_13():
+    assert extract.RULES_VERSION == 13

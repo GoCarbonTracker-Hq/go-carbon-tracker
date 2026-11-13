@@ -10,7 +10,7 @@ from gct.stages.read import lines as _lines
 from gct.workspace import registry, runs, store
 
 METHOD = "rung1-rules"
-RULES_VERSION = 12
+RULES_VERSION = 13
 READ_FIRST = "read it first: gct read"
 RETRY = "Run gct extract again. Pages already extracted are not extracted twice."
 
@@ -88,6 +88,11 @@ def _unit(text: str) -> str | None:
     cleaned = text.strip().rstrip(".,;:")
     compressed = cleaned.replace(" ", "").replace("/", "").replace(".", "").lower()
     return cleaned if compressed in NORM_UNITS else None
+
+
+def _is_unit_header(header: str) -> bool:
+    """A unit column: headed unit, units or uom, or ending in the word unit(s) ("Please specify unit")."""
+    return re.fullmatch(r"uom|(?:.+\s)?units?", header.strip().lower()) is not None
 
 
 def _is_unit_cell(text: str) -> bool:
@@ -367,7 +372,7 @@ def _table_claims(reading: dict):
         raw_header = raw_rows[0] if raw_rows else []
         header = [_clean(c) for c in raw_header]
         table_default_unit = _extract_unit(raw_header[0]) if raw_header else None
-        unit_cols = [c for c, h in enumerate(header) if h.lower() in ("unit", "units")]
+        unit_cols = [c for c, h in enumerate(header) if _is_unit_header(h)]
         spans = [next((row[c] for row in cells if c < len(row) and row[c]), None) for c in range(len(header))]
         heads = _headers(reading, t, spans) if cells else {}
 
@@ -478,7 +483,7 @@ def _table_claims(reading: dict):
                     col_header_unit = _extract_unit(raw_header[c]) if c < len(raw_header) else None
                     if not col_header_unit and c < len(raw_header):
                         col_header_unit = _unit(raw_header[c])
-                    unit = (fig[1] if fig else None) or (sub_row[unit_cols[0]] if unit_cols else None) or col_header_unit or row_unit_cell or row_unit or table_default_unit
+                    unit = (fig[1] if fig else None) or (sub_row[unit_cols[0]] if unit_cols and sub_row[unit_cols[0]] not in DASHES else None) or col_header_unit or row_unit_cell or row_unit or table_default_unit
                     tail = not unit and lab_unit  # a unit printed after the row label, only when nothing else gave one
                     unit = lab_unit if tail else unit
                     label_here = lab if tail else label
