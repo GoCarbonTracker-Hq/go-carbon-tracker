@@ -195,7 +195,7 @@ def _split_trailing_unit(label: str | None) -> tuple[str | None, str | None]:
     words = (label or "").split()
     for n in range(min(5, len(words) - 1), 0, -1):
         tail = " ".join(words[-n:])
-        if (n > 1 or len(tail) > 1) and unit_of(tail, None)[2] == "unit":
+        if (n > 1 or len(tail) > 1) and tail.count("(") == tail.count(")") and unit_of(tail, None)[2] == "unit":
             return " ".join(words[:-n]), tail
     return label, None
 

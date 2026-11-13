@@ -217,6 +217,9 @@ def test_unit_after_label_changes_nothing_else():
     # a one-letter ending is not tonnes
     for lab in ("Plant T", "Vitamin t"):  # _row_label already drops a lone unit word, so test the helper
         assert extract._split_trailing_unit(lab) == (lab, None)
+    # the tail of a parenthesis cut across lines ("(GJ/ ₹)") is not a unit: the label keeps it whole
+    lab = "Energy intensity per rupee (GJ/ ₹)"
+    assert extract._split_trailing_unit(lab) == (lab, None)
     assert extract._split_trailing_unit("Waste in tonnes") == ("Waste", "in tonnes")
     # the label is only the unit: left whole, unit empty
     c = _one("tCO 2")
