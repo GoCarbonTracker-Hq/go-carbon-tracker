@@ -396,7 +396,10 @@ def _heading_units(reading: dict, t: int, cells: list) -> list:
     table and outside every row that holds a figure, in the table's column, from HEADING_BAND above its top to its
     bottom, and below the table above it. Lines that follow each other join (a heading wraps over two lines)."""
     x0, top, x1, bottom = reading["tables"][t]["bbox"]
-    cols = {w.get("col", 0) for w in reading["words"] if _centre_in(w, (x0, top, x1, bottom))} or {0}
+    left = [w for w in _outside(reading) if w["x1"] <= x0 and top <= (w["top"] + w["bottom"]) / 2 <= bottom]
+    # the column of the row words nearest the table (a table's figures can sit in a column of their own)
+    cols = {max(left, key=lambda w: w["x1"]).get("col", 0)} if left else \
+        {w.get("col", 0) for w in reading["words"] if _centre_in(w, (x0, top, x1, bottom))} or {0}
     figure_rows = [(min(b[1] for b in boxes), max(b[3] for b in boxes)) for tb in reading["tables"]
                    for texts, boxes in ((rr, [b for b in crow if b]) for rr, crow in zip(tb["rows"], tb.get("cells") or []))
                    if boxes and any(_cell_figure(_clean(c)) for c in texts if c)]
