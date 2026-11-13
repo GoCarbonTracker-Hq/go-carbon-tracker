@@ -25,7 +25,6 @@ from gct.workspace.layout import NOT_FOUND, REFUSED, GctError
 SCORER_VERSION = "2"
 KINDS = ("text", "table", "figure")
 GOLD_FILES = {"text": "text.jsonl", "table": "tables.jsonl", "figure": "figures.jsonl"}
-TARGET = 0.9
 FIELDS = ("metric", "entity", "boundary", "period")
 CURRENCY = {"inr", "usd", "gbp", "eur"}
 # Gold units with any of these words are units of measure (currency and scale, %, mass, emissions, energy, power,
@@ -191,6 +190,10 @@ def load_gold(folder: Path) -> tuple[dict, dict, list[dict]]:
         if not isinstance(words, list) or not words or not all(isinstance(w, str) and normalize(w) for w in words):
             raise GctError(REFUSED, f"Gold row {r['id']} has no usable key_words: a non-empty list of words that each"
                                     " hold a letter or digit.", "Fix the gold folder (a new gold version).")
+    mark = manifest.get("pass_mark")
+    if mark is not None and (type(mark) is not int or not 1 <= mark <= len(rows)):
+        raise GctError(REFUSED, f"The sheet's pass_mark {mark!r} is not an integer from 1 to {len(rows)}, the number of rows.",
+                       "Set pass_mark in MANIFEST.json to the least number of rows that must be right, or to null.")
     return manifest, docs, rows
 
 
@@ -331,6 +334,12 @@ def _pct(k: int, n: int) -> str:
     return f"{k}/{n} ({100 * k / n:.1f}%)" if n else f"{k}/0"
 
 
+def gate_found(rows: list[dict], review_assisted: bool) -> int:
+    """The Found rows the gate counts: in an automatic run only those whose period and boundary are all
+    machine-inferred; in a review-assisted run every Found row."""
+    return sum(1 for r in rows if r["verdict"] == "Found" and (review_assisted or r.get("origin") == "machine-inferred"))
+
+
 def summarise(rows: list[dict], review_assisted: bool = False) -> dict:
     """Counts with every percentage beside its count. Found never includes Partial."""
     n = len(rows)
@@ -340,16 +349,11 @@ def summarise(rows: list[dict], review_assisted: bool = False) -> dict:
     found_auto = sum(1 for r in rows if r["verdict"] == "Found" and r.get("origin") == "machine-inferred")
     found_reviewed = sum(1 for r in rows if r["verdict"] == "Found" and r.get("origin") == "review-assisted")
 
-    # Gate calculation: in automatic runs, gate counts only all-machine-inferred Found;
-    # in review-assisted runs, it counts all Found rows.
-    gate_found = found_total if review_assisted else found_auto
-    share = gate_found / n if n else None
-    verdict = ("UNMEASURED" if not n else "fail" if share < TARGET
-               else "at or above 90% before adjudication")
+    share = gate_found(rows, review_assisted) / n if n else None
     stuck = [r for r in rows if r["ceiling"]]
     return {
         "n": n, "found": found_total, "partial": partial, "missed": v["Missed"], "found_text": _pct(found_total, n),
-        "verdict": verdict, "re_adjudicate": share is not None and share > 0.95,
+        "re_adjudicate": share is not None and share > 0.95,
         "found_automatic": found_auto, "found_automatic_text": _pct(found_auto, n),
         "found_review_assisted": found_reviewed, "found_review_assisted_text": _pct(found_reviewed, n),
         "found_total": found_total,
@@ -362,6 +366,21 @@ def summarise(rows: list[dict], review_assisted: bool = False) -> dict:
         "ceiling": {"rows": len(stuck), "of": n,
                     "reasons": dict(Counter(x for r in stuck for x in r["ceiling"]))},
     }
+
+
+def result(rows: list[dict], mark: int | None, review_assisted: bool) -> dict:
+    """The one judgement of a run: rows right against the sheet's pass mark. Never says passed: at or above the
+    mark a person still checks the adjudication sample."""
+    n, right = len(rows), gate_found(rows, review_assisted)
+    left_out = sum(r["verdict"] == "Found" for r in rows) - right
+    verdict = ("no pass mark" if mark is None else "at or above the pass mark, before adjudication" if right >= mark
+               else "below the pass mark")
+    line = f"Right {right} of {n} rows"
+    if left_out:
+        line += f" ({left_out} more Found {'row is' if left_out == 1 else 'rows are'} review-assisted and not counted)"
+    line += ". " + ("Pass mark: not set; this run is not judged." if mark is None else
+                    f"Pass mark: at least {mark}. " + verdict[0].upper() + verdict[1:] + ".")
+    return {"right": right, "rows": n, "pass_mark": mark, "found_not_counted": left_out, "verdict": verdict, "line": line}
 
 
 def _sample(rows: list[dict], companies: list[str], seed: int) -> list[dict]:
@@ -572,9 +591,9 @@ def measure(workspace: str | None, gold: str, seed: int | None = None, against: 
         "scorer_version": SCORER_VERSION, "status": "ok", "run_id": run_id, "report_path": str(report_path),
         "workspace": str(root), "published": identity,
         "gold": {"folder": str(Path(gold).expanduser().resolve()), "version": manifest.get("gold_version"),
-                 "commit": _git_head(Path(gold).expanduser()), "sha256": manifest.get("sha256", {})},
-        "headline": f"{companies[0]} only: the second-company validation is not complete",
-        "target": "90% Found per content type, each separately; a type below it is a fail for that type",
+                 "commit": _git_head(Path(gold).expanduser()), "sha256": manifest.get("sha256", {}),
+                 "manifest_sha256": _sha256(Path(gold).expanduser() / "MANIFEST.json")},
+        "result": result(rows, manifest.get("pass_mark"), is_review_assisted),
         "delta": change, "rows": rows, "types": types, "document_types": group(("company", "document_type", "kind")),
         "documents": documents,
         "runs": [{"row": "rung 1", "state": "scored"},

@@ -155,11 +155,12 @@ def test_seeded_workspace_scores_exactly(ws, gct, scored):
 
     types = {(t["company"], t["kind"]): t for t in data["types"]}
     t = types[("Acme Limited", "text")]
-    assert (t["n"], t["found"], t["partial"], t["missed"], t["found_text"], t["verdict"]) == (
-        8, 2, 2, 4, "2/8 (25.0%)", "fail")
+    assert (t["n"], t["found"], t["partial"], t["missed"], t["found_text"]) == (
+        8, 2, 2, 4, "2/8 (25.0%)")
+    assert "verdict" not in t
     assert t["evidence_found_among_found"] == "1/2 (50.0%)" and t["evidence_found_among_partial"] == "0/2 (0.0%)"
     assert t["value_and_unit_on_gold_page"] == "4/8 (50.0%)"
-    assert types[("Acme Limited", "figure")]["verdict"] == "UNMEASURED"
+    assert types[("Acme Limited", "figure")]["n"] == 0
     assert types[("Mahi Limited", "figure")]["found_text"] == "2/2 (100.0%)"
     assert ("Mahi Limited", "BRSR", "figure") in {(g["company"], g["document_type"], g["kind"]) for g in data["document_types"]}
     assert data["runs"] == [{"row": "rung 1", "state": "scored"}, {"row": "local escalation", "state": "not run"}]
@@ -180,14 +181,14 @@ def test_first_line_names_version_commit_and_scorer_and_report_sits_beside_the_w
     assert r.code == 0, r.err
     first, *rest = r.out.splitlines()
     assert re.fullmatch(r"published version 1, gct commit ([0-9a-f]{40}(-dirty)?|unknown), scorer version [12]", first)
-    assert any(line.startswith("Acme Limited text: Found 2/8 (25.0%), Partial 2, Missed 4") and line.endswith("; fail")
+    assert any(line.startswith("Acme Limited text: Found 2/8 (25.0%), Partial 2, Missed 4") and not line.endswith("; fail")
                for line in rest)
     data = gct("measure", "g2", "--gold", scored, "--seed", 1, "--json").data
     assert list(data)[:3] == ["published_version", "gct_commit", "scorer_version"]
     reports = sorted(ws.parent.glob("g2-report-v1-*.json"))
     assert len(reports) == 2 and json.loads(reports[-1].read_text())["rows"] == data["rows"]
     # AC 8: the report never says passed.
-    assert "pass" not in r.out.lower() and "pass" not in reports[-1].read_text().lower()
+    assert "passed" not in r.out.lower() and "passed" not in reports[-1].read_text().lower()
 
 
 # AC 6
