@@ -265,28 +265,30 @@ def test_scan_fails_with_no_export_folder(tmp_path):
     assert acceptance.check_scan(ws, SEEDS) == ["no export folder under exports/"]
 
 
-# The six company-by-kind cells of the recorded baseline (TASK-0230 prep.md section 3), with their n.
-CELLS = [("Tata Motors Limited", "text", 60), ("Tata Motors Limited", "table", 40), ("Tata Motors Limited", "figure", 30),
-         ("Mahindra & Mahindra Limited", "text", 20), ("Mahindra & Mahindra Limited", "table", 10),
-         ("Mahindra & Mahindra Limited", "figure", 10)]
-GOLD = "3985743f8891a8fb06d3ebfd62c7f020ef847f12"
+SHEET = "ab" * 32  # a stand-in for the signed sheet's MANIFEST.json sha256 (no sheet is signed yet)
 
 
-def g2_report(tmp_path, found=lambda n: 0, scorer="1", gold=GOLD, workspace="/runs/automatic-75fba9a/ws"):
-    """A synthetic gct measure g2 report with the recorded key shape; found(n) gives each cell's Found count."""
-    types = [{"company": c, "kind": k, "n": n, "found": found(n), "partial": 0, "missed": n - found(n),
-              "found_text": f"{found(n)}/{n}", "verdict": "fail" if found(n) / n < 0.9 else
-              "at or above 90% before adjudication"} for c, k, n in CELLS]
+def g2_report(tmp_path, right=10, rows=45, mark=30, scorer="3", sheet=SHEET, workspace="/runs/automatic-75fba9a/ws"):
+    """A synthetic gct measure g2 report with the result key shape; mark None is a sheet without a pass mark."""
+    verdict = ("no pass mark" if mark is None else "at or above the pass mark, before adjudication" if right >= mark
+               else "below the pass mark")
     report = {"published_version": 1, "gct_commit": "e931eeb34ebaed81acd15e4527291141455b99f4", "scorer_version": scorer,
+              "gct_version": "0.2.1-alpha", "gct_commit_source": "git",
               "status": "ok", "run_id": "20261021T132603934294Z", "report_path": "/runs/g2-report-v1.json",
-              "workspace": workspace, "gold": {"version": "g2-gold-v2", "commit": gold},
-              "headline": "Tata Motors Limited only: the second-company validation is not complete",
-              "target": "90% Found per content type", "delta": None, "rows": [], "types": types,
-              "document_types": [], "documents": [], "runs": [{"row": "rung 1", "state": "scored"}],
-              "adjudication": {}, "aggregate": []}
+              "workspace": workspace, "gold": {"version": "g2-sheet-v1", "commit": "unknown", "manifest_sha256": sheet},
+              "result": {"right": right, "rows": rows, "pass_mark": mark, "found_not_counted": 0, "verdict": verdict,
+                         "line": f"Right {right} of {rows} rows. Pass mark: at least {mark}."},
+              "delta": None, "rows": [], "types": [], "document_types": [], "documents": [],
+              "runs": [{"row": "rung 1", "state": "scored"}], "adjudication": {}, "aggregate": []}
     path = tmp_path / "g2-report-v1-synthetic.json"
     path.write_text(json.dumps(report))
     return path
+
+
+@pytest.fixture
+def pinned(monkeypatch):
+    """The state after the buyer sheet is signed: the harness knows its MANIFEST.json sha256."""
+    monkeypatch.setattr(acceptance, "G2_SHEET", SHEET)
 
 
 def test_wilson_interval_at_95_percent():
@@ -295,21 +297,16 @@ def test_wilson_interval_at_95_percent():
     assert [round(x, 3) for x in acceptance.wilson(5, 10)] == [0.237, 0.763]
 
 
-def test_g2_failing_cells_give_fail_measured_not_passed(tmp_path):
-    """AC 11: identity beside the expected values, the row's label, each cell with its interval, the per-type
-    aggregate of the six cells, gct_commit beside HEAD, and fail."""
+def test_g2_below_the_pass_mark_gives_fail_measured_not_passed(tmp_path, pinned):
+    """Identity beside the expected values, the row's label, the result with its interval, gct_commit beside HEAD."""
     path = g2_report(tmp_path)
     g2 = acceptance.g2_result(acceptance.load_g2(path), path, "a" * 40)
     assert g2["status"] == "fail" and "measured, not passed" in g2["reason"]
+    assert "Right 10 of 45 rows. Pass mark: at least 30." in g2["reason"]
     text = "\n".join(g2["lines"])
-    assert "scorer_version 1 (expected 1)" in text and f"gold.commit {GOLD} (expected 3985743)" in text
+    assert "scorer_version 3 (expected 3)" in text and f"sheet {SHEET} (expected {SHEET})" in text
     assert "automatic run 20261021T132603934294Z, workspace /runs/automatic-75fba9a/ws" in text
-    uppers = ["0.060", "0.088", "0.114", "0.161", "0.278", "0.278"]
-    for (company, kind, n), upper in zip(CELLS, uppers):
-        assert f"{company} {kind}: 0/{n}, Wilson 95% 0.000 to {upper}, fail" in text
-    for kind, n in (("text", 80), ("table", 50), ("figure", 40)):
-        assert f"{kind}: 0/{n}, Wilson 95% 0.000 to" in text
-        assert f"{kind} 0/{n}" in g2["reason"]
+    assert "result: 10/45, Wilson 95% 0.125 to 0.363, below the pass mark" in text
     assert f"gct_commit e931eeb34ebaed81acd15e4527291141455b99f4 beside HEAD {'a' * 40}" in text
     assert "measured, not passed" in text
 
@@ -319,30 +316,45 @@ def test_g2_review_assisted_row_is_labelled(tmp_path):
     assert "review-assisted run" in "\n".join(acceptance.g2_result(acceptance.load_g2(path), path, "h")["lines"])
 
 
-def test_g2_all_cells_at_or_above_90_percent_is_no_test_before_adjudication(tmp_path):
-    """AC 11: never pass; adjudication is story 3.6's hand method."""
-    path = g2_report(tmp_path, found=lambda n: round(0.95 * n))
+@pytest.mark.parametrize("right,mark,verdict", [(30, 30, "at or above the pass mark, before adjudication"),
+                                                (10, None, "no pass mark")])
+def test_g2_at_or_above_the_mark_or_without_one_is_no_test_never_pass(tmp_path, pinned, right, mark, verdict):
+    path = g2_report(tmp_path, right=right, mark=mark)
     g2 = acceptance.g2_result(acceptance.load_g2(path), path, "h")
-    assert g2["status"] == "no test"
-    assert "at or above 90% before adjudication" in g2["reason"] and "story 3.6" in g2["reason"]
+    assert g2["status"] == "no test" and verdict in g2["reason"] and "not a pass" in g2["reason"]
+    assert "passed" not in g2["reason"].replace("not passed", "")
 
 
-@pytest.mark.parametrize("field", ["scorer", "gold"])
-def test_g2_report_with_another_scorer_or_gold_is_refused(tmp_path, field):
-    """AC 11: only the story's scorer "1" and gold 3985743 are read."""
-    path = g2_report(tmp_path, **({"scorer": "2"} if field == "scorer" else {"gold": "0" * 40}))
+def test_g2_with_no_signed_sheet_pinned_is_no_test_even_below_the_mark(tmp_path):
+    """G2_SHEET is None until the sheet is signed: whatever a report says, the row cannot fail on an unknown sheet."""
+    assert acceptance.G2_SHEET is None
+    path = g2_report(tmp_path)
+    g2 = acceptance.g2_result(acceptance.load_g2(path), path, "h")
+    assert g2["status"] == "no test" and "no signed G2 sheet is pinned yet" in g2["reason"]
+    assert "Right 10 of 45 rows" in "\n".join(g2["lines"])
+
+
+@pytest.mark.parametrize("field", ["scorer", "sheet"])
+def test_g2_report_with_another_scorer_or_sheet_is_refused(tmp_path, pinned, field):
+    path = g2_report(tmp_path, **({"scorer": "2"} if field == "scorer" else {"sheet": "0" * 64}))
     with pytest.raises(acceptance.Refused) as e:
         acceptance.load_g2(path)
-    assert ("scorer_version 2 (expected 1)" if field == "scorer" else f"gold.commit {'0' * 40} (expected 3985743)") in str(e.value)
+    assert ("scorer_version 2 (expected 3)" if field == "scorer" else f"manifest_sha256 {'0' * 64} (expected {SHEET})") in str(e.value)
 
 
-def test_g2_without_a_report_is_no_test_naming_the_recorded_baseline():
-    """AC 11: no file, no fresh measurement; the recorded baseline is named as recorded evidence."""
+def test_g2_report_without_a_result_is_refused(tmp_path):
+    path = g2_report(tmp_path)
+    report = json.loads(path.read_text())
+    del report["result"]
+    path.write_text(json.dumps(report))
+    with pytest.raises(acceptance.Refused, match="no result"):
+        acceptance.load_g2(path)
+
+
+def test_g2_without_a_report_is_no_test_and_names_the_missing_sheet():
     g2 = acceptance.g2_result(None, None, "h")
     assert g2["status"] == "no test" and "no G2 report given" in g2["reason"]
-    assert ("input not available: recorded baseline text 0/80, table 0/50, figure 0/40 Found, scorer 1, gold 3985743, "
-            "target 90% per type") in g2["reason"]
-    assert "recorded evidence, not a fresh measurement" in g2["reason"]
+    assert "no signed G2 sheet is pinned yet" in g2["reason"]
 
 
 # Story 8.5 section 3's gate table, row by row; the reviewer checks it against prd:102-120 and :631-656 by hand.
@@ -522,7 +534,7 @@ def fake_run(tmp_path, monkeypatch):
     monkeypatch.setattr(acceptance, "run_workflow", lambda folder, script: WORKFLOW_OK)
 
 
-def test_json_prints_one_object_and_never_claims_cp4(tmp_path, monkeypatch, capsys, fake_run):
+def test_json_prints_one_object_and_never_claims_cp4(tmp_path, monkeypatch, capsys, fake_run, pinned):
     """AC 13: status, environment, workflow, scan, suite, g2, gates, cp4 (claimed false); exit 1 while CP4 is open."""
     monkeypatch.setattr(acceptance, "run_suite", fake_suite({"tests/test_review.py::test_x": ("passed", "")}))
     path = g2_report(tmp_path)
@@ -582,30 +594,23 @@ def test_show_masks_the_home_folder_as_a_whole_name(monkeypatch, capsys):
 def test_g2_refusal_comes_before_the_folder(tmp_path, capsys, no_folder):
     """Section 5 probe 2: scorer "2" is refused and nothing is made."""
     assert acceptance.main(["--g2-report", str(g2_report(tmp_path, scorer="2"))]) == 2
-    assert "scorer_version 2 (expected 1)" in capsys.readouterr().out
+    assert "scorer_version 2 (expected 3)" in capsys.readouterr().out
 
 
 def test_a_g2_report_the_row_cannot_be_read_from_is_refused_before_the_folder(tmp_path, capsys, no_folder):
-    """The whole G2 row is read before the run starts: a cell without its found count is refused, nothing made."""
+    """The whole G2 row is read before the run starts: a result without its right count is refused, nothing made."""
     path = g2_report(tmp_path)
     report = json.loads(path.read_text())
-    del report["types"][2]["found"]
+    del report["result"]["right"]
     path.write_text(json.dumps(report))
     assert acceptance.main(["--g2-report", str(path)]) == 2
-    assert f"Refused: the G2 report {path} could not be read (KeyError: 'found')" in capsys.readouterr().out
+    assert f"Refused: the G2 report {path} could not be read (KeyError: 'right')" in capsys.readouterr().out
 
 
-def test_g2_unmeasured_cells_print_without_an_interval(tmp_path):
-    """g2.summarise gives UNMEASURED to a cell with no gold rows; the row prints 0/0 and stays no test."""
-    path = g2_report(tmp_path, found=lambda n: round(0.95 * n))
-    report = json.loads(path.read_text())
-    for t in report["types"]:
-        if t["kind"] == "figure":
-            t.update(n=0, found=0, missed=0, verdict="UNMEASURED")
-    path.write_text(json.dumps(report))
+def test_g2_a_sheet_with_no_rows_prints_0_of_0_without_an_interval(tmp_path, pinned):
+    path = g2_report(tmp_path, right=0, rows=0, mark=None)
     g2 = acceptance.g2_result(acceptance.load_g2(path), path, "h")
-    assert g2["status"] == "no test" and "figure 0/0 (0/0, UNMEASURED)" in g2["reason"]
-    assert "Tata Motors Limited figure: 0/0, UNMEASURED" in g2["lines"]
+    assert g2["status"] == "no test" and "result: 0/0, no pass mark" in g2["lines"]
 
 
 def test_interrupted_run_prints_no_cp4_line(monkeypatch, capsys, fake_run):

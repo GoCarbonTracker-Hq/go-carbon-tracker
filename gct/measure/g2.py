@@ -22,11 +22,13 @@ import gct
 from gct.workspace import layout, published
 from gct.workspace.layout import NOT_FOUND, REFUSED, GctError
 
-SCORER_VERSION = "2"
+SCORER_VERSION = "3"
 KINDS = ("text", "table", "figure")
 GOLD_FILES = {"text": "text.jsonl", "table": "tables.jsonl", "figure": "figures.jsonl"}
-TARGET = 0.9
 FIELDS = ("metric", "entity", "boundary", "period")
+# What can be off on a claim, in report order: (judged field, name in the report).
+PARTS = (("number", "number"), ("unit", "unit"), ("period", "year"), ("metric", "label"),
+         ("boundary", "company or group"), ("entity", "company"))
 CURRENCY = {"inr", "usd", "gbp", "eur"}
 # Gold units with any of these words are units of measure (currency and scale, %, mass, emissions, energy, power,
 # volume, distance, time); any other gold unit is a count noun ("employees", "vehicles", "meetings").
@@ -134,8 +136,7 @@ def metric_match(metric_text: str | None, row: dict) -> bool:
     if metric_text is None:
         return False
     text = f" {normalize(metric_text)} "
-    names = [normalize(n) for n in [row["metric"], *(row.get("aliases") or [])] if n]
-    return any(n and f" {n} " in text for n in names)
+    return all(f" {normalize(w)} " in text for w in row["key_words"])
 
 
 def iou(a, b) -> float:
@@ -163,6 +164,26 @@ def _git_head(folder: Path) -> str:
     return r.stdout.strip() + ("-dirty" if st.returncode != 0 or st.stdout.strip() else "")
 
 
+def _gct_commit(package: Path) -> tuple[str, str]:
+    """(commit, source) of the running gct package folder: its own checkout's HEAD ("git"; never the HEAD of an
+    enclosing repository the folder was only copied into), else the 40 hex characters `git archive` wrote into
+    _commit.txt ("export"), else ("unknown", "none")."""
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=package, capture_output=True, text=True,
+                             timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        top = ""
+    if top and Path(top).resolve() == package.resolve().parent:
+        head = _git_head(package)
+        if head != "unknown":
+            return head, "git"
+    try:
+        text = (package / "_commit.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        text = ""
+    return (text, "export") if re.fullmatch(r"[0-9a-f]{40}", text) else ("unknown", "none")
+
+
 def load_gold(folder: Path) -> tuple[dict, dict, list[dict]]:
     """(manifest, documents by file name, rows) after checking every scored file against MANIFEST.json."""
     folder = Path(folder).expanduser()
@@ -188,6 +209,14 @@ def load_gold(folder: Path) -> tuple[dict, dict, list[dict]]:
         if r["doc"] not in docs:
             raise GctError(REFUSED, f"Gold row {r['id']} cites {r['doc']}, which documents.json does not list.",
                            "Fix the gold folder (a new gold version).")
+        words = r.get("key_words")
+        if not isinstance(words, list) or not words or not all(isinstance(w, str) and normalize(w) for w in words):
+            raise GctError(REFUSED, f"Gold row {r['id']} has no usable key_words: a non-empty list of words that each"
+                                    " hold a letter or digit.", "Fix the gold folder (a new gold version).")
+    mark = manifest.get("pass_mark")
+    if mark is not None and (type(mark) is not int or not 1 <= mark <= len(rows)):
+        raise GctError(REFUSED, f"The sheet's pass_mark {mark!r} is not an integer from 1 to {len(rows)}, the number of rows.",
+                       "Set pass_mark in MANIFEST.json to the least number of rows that must be right, or to null.")
     return manifest, docs, rows
 
 
@@ -262,6 +291,7 @@ def _judge(c: dict, row: dict, company: str, refs: list[dict]) -> dict:
         "period": period_ok,
     }
     failing = [f for f in FIELDS if not ok[f]]
+    wrong = [name for part, name in PARTS if not {"number": value, "unit": unit, **ok}[part]]
     verdict = "Missed" if not (value and unit) else "Partial" if failing else "Found"
     box = _evidence_box(refs, row["page"])
     overlap = iou(box, row["bbox"]) if box and row.get("bbox") else 0.0
@@ -282,7 +312,7 @@ def _judge(c: dict, row: dict, company: str, refs: list[dict]) -> dict:
 
     return {
         "claim": c, "verdict": verdict, "failing": failing if verdict == "Partial" else [],
-        "value": value, "iou": overlap,
+        "value": value, "iou": overlap, "wrong_parts": wrong, "key_words": ok["metric"],
         "period_origin": period_origin, "boundary_origin": boundary_origin,
         "origin": row_origin,
         "unrecognised_states": [s for s in (unrec_p, unrec_b) if s is not None],
@@ -308,14 +338,23 @@ def score_row(row: dict, doc: dict, ws_doc: dict, claims: list[dict], refs: dict
     if verdict != "Found":
         elsewhere = any(c["document_id"] == ws_doc["id"] and c["page_number"] != row["page"]
                         and value_match(c["value_text"], str(row["expected_answer"])) for c in claims)
-    c = chosen and chosen["claim"]
+    # right / wrong / missing: wrong when a claim on the page has all the key words or the number. A Found or Partial
+    # row shows its chosen claim; a wrong Missed row shows the claim with the key words first, then the fewest wrong
+    # parts, then the lowest id.
+    near = [j for j in judged if j["key_words"] or j["value"]]
+    outcome = "right" if verdict == "Found" else "wrong" if near else "missing"
+    shown = chosen or min(near, key=lambda j: (not j["key_words"], len(j["wrong_parts"]), j["claim"]["id"]), default=None)
+    c = shown and shown["claim"]
+    boxed = bool(row.get("bbox"))
     return {
         "id": row["id"], "kind": row["kind"], "company": company, "doc": row["doc"],
         "document_type": document_type(doc, row["page"]), "page": row["page"], "verdict": verdict,
         "failing": chosen["failing"] if chosen else [], "reason": reason,
+        "outcome": outcome, "wrong_parts": shown["wrong_parts"] if outcome == "wrong" else [],
+        "metric": row["metric"], "printed_page": row.get("printed_page"),
         "claim": c and c["id"], "value_text": c and c["value_text"], "unit_text": c and c["unit_text"],
-        "metric_text": c and c["metric_text"], "iou": chosen and round(chosen["iou"], 4),
-        "evidence_found": bool(chosen) and chosen["iou"] >= 0.5,
+        "metric_text": c and c["metric_text"], "iou": round(chosen["iou"], 4) if chosen and boxed else None,
+        "evidence_found": (bool(chosen) and chosen["iou"] >= 0.5) if boxed else None,
         "value_elsewhere_in_document": elsewhere, "ceiling": ceiling(row),
         "period_origin": chosen and chosen.get("period_origin"),
         "boundary_origin": chosen and chosen.get("boundary_origin"),
@@ -328,6 +367,18 @@ def _pct(k: int, n: int) -> str:
     return f"{k}/{n} ({100 * k / n:.1f}%)" if n else f"{k}/0"
 
 
+def _evidence(rows: list[dict], verdict: str) -> str:
+    """Evidence found among the rows of a verdict that have a gold box (a row with none says null, not no)."""
+    boxed = [r for r in rows if r["verdict"] == verdict and r["evidence_found"] is not None]
+    return _pct(sum(r["evidence_found"] for r in boxed), len(boxed))
+
+
+def gate_found(rows: list[dict], review_assisted: bool) -> int:
+    """The Found rows the gate counts: in an automatic run only those whose period and boundary are all
+    machine-inferred; in a review-assisted run every Found row."""
+    return sum(1 for r in rows if r["verdict"] == "Found" and (review_assisted or r.get("origin") == "machine-inferred"))
+
+
 def summarise(rows: list[dict], review_assisted: bool = False) -> dict:
     """Counts with every percentage beside its count. Found never includes Partial."""
     n = len(rows)
@@ -337,21 +388,18 @@ def summarise(rows: list[dict], review_assisted: bool = False) -> dict:
     found_auto = sum(1 for r in rows if r["verdict"] == "Found" and r.get("origin") == "machine-inferred")
     found_reviewed = sum(1 for r in rows if r["verdict"] == "Found" and r.get("origin") == "review-assisted")
 
-    # Gate calculation: in automatic runs, gate counts only all-machine-inferred Found;
-    # in review-assisted runs, it counts all Found rows.
-    gate_found = found_total if review_assisted else found_auto
-    share = gate_found / n if n else None
-    verdict = ("UNMEASURED" if not n else "fail" if share < TARGET
-               else "at or above 90% before adjudication")
+    share = gate_found(rows, review_assisted) / n if n else None
     stuck = [r for r in rows if r["ceiling"]]
     return {
         "n": n, "found": found_total, "partial": partial, "missed": v["Missed"], "found_text": _pct(found_total, n),
-        "verdict": verdict, "re_adjudicate": share is not None and share > 0.95,
+        "re_adjudicate": share is not None and share > 0.95,
         "found_automatic": found_auto, "found_automatic_text": _pct(found_auto, n),
         "found_review_assisted": found_reviewed, "found_review_assisted_text": _pct(found_reviewed, n),
         "found_total": found_total,
-        "evidence_found_among_found": _pct(sum(r["evidence_found"] for r in rows if r["verdict"] == "Found"), found_total),
-        "evidence_found_among_partial": _pct(sum(r["evidence_found"] for r in rows if r["verdict"] == "Partial"), partial),
+        "evidence_found_among_found": _evidence(rows, "Found"),
+        "evidence_found_among_partial": _evidence(rows, "Partial"),
+        "outcomes": {o: sum(r["outcome"] == o for r in rows) for o in ("right", "wrong", "missing")},
+        "wrong_parts": dict(Counter(p for r in rows for p in r["wrong_parts"])),
         "value_and_unit_on_gold_page": _pct(found_total + partial, n),
         "partial_failing": dict(Counter(f for r in rows if r["verdict"] == "Partial" for f in r["failing"])),
         "missed_reasons": dict(Counter(r["reason"] for r in rows if r["verdict"] == "Missed")),
@@ -359,6 +407,21 @@ def summarise(rows: list[dict], review_assisted: bool = False) -> dict:
         "ceiling": {"rows": len(stuck), "of": n,
                     "reasons": dict(Counter(x for r in stuck for x in r["ceiling"]))},
     }
+
+
+def result(rows: list[dict], mark: int | None, review_assisted: bool) -> dict:
+    """The one judgement of a run: rows right against the sheet's pass mark. Never says passed: at or above the
+    mark a person still checks the adjudication sample."""
+    n, right = len(rows), gate_found(rows, review_assisted)
+    left_out = sum(r["verdict"] == "Found" for r in rows) - right
+    verdict = ("no pass mark" if mark is None else "at or above the pass mark, before adjudication" if right >= mark
+               else "below the pass mark")
+    line = f"Right {right} of {n} rows"
+    if left_out:
+        line += f" ({left_out} more Found {'row is' if left_out == 1 else 'rows are'} review-assisted and not counted)"
+    line += ". " + ("Pass mark: not set; this run is not judged." if mark is None else
+                    f"Pass mark: at least {mark}. " + verdict[0].upper() + verdict[1:] + ".")
+    return {"right": right, "rows": n, "pass_mark": mark, "found_not_counted": left_out, "verdict": verdict, "line": line}
 
 
 def _sample(rows: list[dict], companies: list[str], seed: int) -> list[dict]:
@@ -528,9 +591,9 @@ def measure(workspace: str | None, gold: str, seed: int | None = None, against: 
             raise GctError(REFUSED, f"The gold document {name} has no document row in published version {version}.",
                            "Add it with gct doc add, run the stages, then: gct publish build")
         companies = list(dict.fromkeys(d["company"] for d in docs.values()))
-        for company in companies:
-            if not any(c["company"] == company for c in claims):
-                raise GctError(REFUSED, f"Published version {version} has no current claims for {company}.",
+        for name, w in joined.items():
+            if not any(c["document_id"] == w["id"] for c in claims):
+                raise GctError(REFUSED, f"Published version {version} has no current claim in {name}.",
                                "Read and extract its documents, then: gct publish build")
         rows = [score_row(r, docs[r["doc"]], joined[r["doc"]], claims, refs)
                 for r in sorted(gold_rows, key=lambda r: r["id"])]
@@ -564,14 +627,15 @@ def measure(workspace: str | None, gold: str, seed: int | None = None, against: 
     if change and ledger:
         change["ledger"] = ledger
         change["ledger_file"] = str(report_path.with_name(report_path.name.replace("g2-report-", "g2-ledger-").replace(".json", ".jsonl")))
+    commit, commit_source = _gct_commit(Path(gct.__file__).parent)
     report = {
-        "published_version": version, "gct_commit": _git_head(Path(gct.__file__).parent),
-        "scorer_version": SCORER_VERSION, "status": "ok", "run_id": run_id, "report_path": str(report_path),
+        "published_version": version, "gct_commit": commit, "scorer_version": SCORER_VERSION,
+        "gct_version": gct.__version__, "gct_commit_source": commit_source, "status": "ok", "run_id": run_id, "report_path": str(report_path),
         "workspace": str(root), "published": identity,
         "gold": {"folder": str(Path(gold).expanduser().resolve()), "version": manifest.get("gold_version"),
-                 "commit": _git_head(Path(gold).expanduser()), "sha256": manifest.get("sha256", {})},
-        "headline": f"{companies[0]} only: the second-company validation is not complete",
-        "target": "90% Found per content type, each separately; a type below it is a fail for that type",
+                 "commit": _git_head(Path(gold).expanduser()), "sha256": manifest.get("sha256", {}),
+                 "manifest_sha256": _sha256(Path(gold).expanduser() / "MANIFEST.json")},
+        "result": result(rows, manifest.get("pass_mark"), is_review_assisted),
         "delta": change, "rows": rows, "types": types, "document_types": group(("company", "document_type", "kind")),
         "documents": documents,
         "runs": [{"row": "rung 1", "state": "scored"},

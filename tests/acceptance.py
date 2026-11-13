@@ -41,10 +41,11 @@ PATH_SEED, NAME_SEED = "ZqAccPathSeed", "ZqAccNameSeed"
 SEEDS = [{"kind": "path", "name": "path seed", "value": PATH_SEED},
          {"kind": "contributor", "name": "contributor seed", "value": NAME_SEED}]
 PNG = b"\x89PNG\r\n\x1a\n"
-# Story 3.6's G2 ruler. A scorer v2 changes G2_SCORER in the same commit that bumps g2.SCORER_VERSION.
-G2_SCORER, G2_GOLD = "1", "3985743"
-G2_RECORDED = ("recorded baseline text 0/80, table 0/50, figure 0/40 Found, scorer 1, gold 3985743, target 90% per "
-               "type (run 20261021T132603934294Z, gct e931eeb): recorded evidence, not a fresh measurement")
+# Story M1-3.10's G2 ruler. A new scorer changes G2_SCORER in the same commit that bumps g2.SCORER_VERSION.
+# G2_SHEET is the sha256 of the signed answer sheet's MANIFEST.json (the report's gold.manifest_sha256); it stays
+# None until the sheet is signed, and with None no report can fail the row.
+G2_SCORER, G2_SHEET = "3", None
+G2_NO_SHEET = "no signed G2 sheet is pinned yet"
 
 
 def git_variable(env) -> str | None:
@@ -273,56 +274,45 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 
 def load_g2(path) -> dict:
-    """The gct measure g2 report at path, refused unless its scorer and gold are the story's expected values."""
+    """The gct measure g2 report at path, refused unless its scorer is the story's and, once a sheet is pinned, its sheet."""
     report = json.loads(Path(path).read_text(encoding="utf-8"))
-    scorer, gold = str(report.get("scorer_version")), str((report.get("gold") or {}).get("commit"))
-    if scorer != G2_SCORER or not gold.startswith(G2_GOLD):
-        raise Refused(f"G2 report {path} refused: scorer_version {scorer} (expected {G2_SCORER}), gold.commit {gold} "
-                      f"(expected {G2_GOLD}). The harness reads only a report of the story's scorer and gold.")
-    missing = [k for k in ("run_id", "workspace", "headline", "gct_commit", "types") if k not in report]
+    scorer, sheet = str(report.get("scorer_version")), str((report.get("gold") or {}).get("manifest_sha256"))
+    if scorer != G2_SCORER or (G2_SHEET is not None and sheet != G2_SHEET):
+        raise Refused(f"G2 report {path} refused: scorer_version {scorer} (expected {G2_SCORER}), manifest_sha256 {sheet} "
+                      f"(expected {G2_SHEET}). The harness reads only a report of the story's scorer and sheet.")
+    missing = [k for k in ("run_id", "workspace", "result", "gct_commit") if k not in report]
     if missing:
         raise Refused(f"G2 report {path} refused: it has no {', '.join(missing)}.")
     return report
 
 
 def _counts(found, n, verdict) -> str:
-    if not n:  # g2.summarise's UNMEASURED cell: no interval
+    if not n:  # a sheet with no rows: no interval
         return f"0/0, {verdict}"
     low, high = wilson(found, n)
     return f"{found}/{n}, Wilson 95% {low:.3f} to {high:.3f}, {verdict}"
 
 
 def g2_result(report, path, head) -> dict:
-    """The G2 row from a report: fail when any cell fails (measured, not passed); no test when none does (before
-    adjudication) or when no report was given. Never pass."""
+    """The G2 row from a report: fail when the result is below the sheet's pass mark (measured, not passed); no test
+    otherwise, when no sheet is pinned yet, or when no report was given. Never pass."""
     if report is None:
-        return {"status": "no test", "reason": "no G2 report given; input not available: " + G2_RECORDED,
-                "lines": ["G2: no report given (--g2-report PATH); " + G2_RECORDED]}
-    from gct.measure import g2
-
-    workspace = report["workspace"]
+        return {"status": "no test", "reason": f"no G2 report given; {G2_NO_SHEET}",
+                "lines": [f"G2: no report given (--g2-report PATH); {G2_NO_SHEET}"]}
+    workspace, res = report["workspace"], report["result"]
     row = "review-assisted" if "review-assisted" in workspace else "automatic"
+    counts = _counts(res["right"], res["rows"], res["verdict"])
     lines = [f"G2 report {path}", f"scorer_version {report['scorer_version']} (expected {G2_SCORER}); "
-             f"gold.commit {report['gold']['commit']} (expected {G2_GOLD})",
-             f"{row} run {report['run_id']}, workspace {workspace}"]
-    lines += [f"{t['company']} {t['kind']}: {_counts(t['found'], t['n'], t['verdict'])}" for t in report["types"]]
-    per_type = []
-    for kind in g2.KINDS:
-        found = sum(t["found"] for t in report["types"] if t["kind"] == kind)
-        n = sum(t["n"] for t in report["types"] if t["kind"] == kind)
-        verdict = ("UNMEASURED" if not n else "fail" if found / n < g2.TARGET
-                   else "at or above 90% before adjudication")
-        lines.append(f"{kind}: {_counts(found, n, verdict)} (the {sum(t['kind'] == kind for t in report['types'])} "
-                     f"company cells summed)")
-        per_type.append(f"{kind} {found}/{n} ({_counts(found, n, verdict)})")
-    lines += [f"headline: {report['headline']}", f"gct_commit {report['gct_commit']} beside HEAD {head}",
-              "measured, not passed"]
-    if any(t["verdict"] == "fail" for t in report["types"]):
-        return {"status": "fail", "reason": "measured, not passed: " + "; ".join(per_type), "lines": lines,
-                "run_id": report["run_id"], "row": row}
-    return {"status": "no test", "lines": lines, "run_id": report["run_id"], "row": row,
-            "reason": f"no cell below 90% ({'; '.join(per_type)}): before adjudication, not a pass; adjudication "
-                      "is story 3.6's hand method"}
+             f"sheet {report['gold']['manifest_sha256']} (expected {G2_SHEET})",
+             f"{row} run {report['run_id']}, workspace {workspace}", res["line"], f"result: {counts}",
+             f"gct_commit {report['gct_commit']} beside HEAD {head}", "measured, not passed"]
+    base = {"lines": lines, "run_id": report["run_id"], "row": row}
+    if G2_SHEET is None:
+        return {"status": "no test", "reason": f"{G2_NO_SHEET}: this report is shown, not judged ({res['line']})", **base}
+    if res["verdict"] == "below the pass mark":
+        return {"status": "fail", "reason": f"measured, not passed: {res['line']} ({counts})", **base}
+    return {"status": "no test", "reason": f"{res['verdict']} ({counts}): before adjudication, not a pass; a person "
+                                           "still checks the adjudication sample", **base}
 
 
 def _row(gate, prd, milestone, tests=(), method=None, hand=None, uses=(), inherited=None):

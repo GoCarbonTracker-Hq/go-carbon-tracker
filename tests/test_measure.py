@@ -30,19 +30,24 @@ A = make_pdf([
 B = make_pdf([text_page(FY_LINES + ["Energy consumed FY24 50 MWh"]), text_page(["Water withdrawn FY24 9 kL"])])
 
 
-def gold_row(id_, doc, page, answer, unit, metric, period=FY, boundary="unstated", bbox=None):
+def gold_row(id_, doc, page, answer, unit, metric, period=FY, boundary="unstated", bbox=None, key_words=None):
     return {"id": id_, "doc": doc, "page": page, "expected_answer": answer, "unit": unit, "metric": metric,
-            "aliases": [], "boundary": boundary, "period": period, "bbox": bbox, "verify_status": "VERIFIED"}
+            "key_words": metric.split() if key_words is None else key_words, "boundary": boundary, "period": period,
+            "bbox": bbox, "verify_status": "VERIFIED"}
 
 
-def write_gold(folder, documents, rows):
+NO_MARK = object()  # write_gold leaves pass_mark out of MANIFEST.json
+
+
+def write_gold(folder, documents, rows, pass_mark=NO_MARK):
     """A gold folder whose MANIFEST.json holds the sha256 of the files as written."""
     folder.mkdir()
     (folder / "documents.json").write_text(json.dumps({"documents": documents}), encoding="utf-8")
     for kind, name in g2.GOLD_FILES.items():
         (folder / name).write_text("".join(json.dumps(r) + "\n" for r in rows.get(kind, [])), encoding="utf-8")
     sha = {n: hashlib.sha256((folder / n).read_bytes()).hexdigest() for n in ["documents.json", *g2.GOLD_FILES.values()]}
-    (folder / "MANIFEST.json").write_text(json.dumps({"gold_version": "test-gold", "sha256": sha}), encoding="utf-8")
+    manifest = {"gold_version": "test-gold", "sha256": sha, **({} if pass_mark is NO_MARK else {"pass_mark": pass_mark})}
+    (folder / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
     return folder
 
 
@@ -127,7 +132,7 @@ def test_seeded_workspace_scores_exactly(ws, gct, scored):
     assert got == {
         "acme-text-01": ("Found", [], None),
         "acme-text-02": ("Partial", ["period"], None),  # same year 2024, a different period end
-        "acme-text-03": ("Partial", ["period"], None),  # proposed only: never read
+        "acme-text-03": ("Found", [], None),  # period machine-inferred from the page's own "Financial Year ended" sentence (09485ee)
         "acme-text-04": ("Missed", [], "page has no current claim"),
         "acme-text-05": ("Missed", [], "no value match on the page"),  # the value is printed on pages 1 and 3
         "acme-text-06": ("Missed", [], "gold value is not a figure"),
@@ -135,9 +140,9 @@ def test_seeded_workspace_scores_exactly(ws, gct, scored):
         "acme-text-08": ("Missed", [], "no value match on the page"),  # the claim of 999 on page 3 is not current
         "acme-table-01": ("Found", [], None),  # a count noun matches a claim without a unit
         "acme-table-02": ("Missed", [], "value matches, unit does not"),  # INR crore does not
-        "acme-table-03": ("Partial", ["boundary", "period"], None),
-        "mahi-figure-01": ("Partial", ["period"], None),
-        "mahi-figure-02": ("Partial", ["period"], None),
+        "acme-table-03": ("Partial", ["boundary"], None),
+        "mahi-figure-01": ("Found", [], None),
+        "mahi-figure-02": ("Found", [], None),
     }
     assert (rows["acme-text-01"]["iou"], rows["acme-text-01"]["evidence_found"]) == (0.5, True)
     assert (rows["acme-text-02"]["iou"], rows["acme-text-02"]["evidence_found"]) == (0.49, False)
@@ -150,12 +155,21 @@ def test_seeded_workspace_scores_exactly(ws, gct, scored):
 
     types = {(t["company"], t["kind"]): t for t in data["types"]}
     t = types[("Acme Limited", "text")]
-    assert (t["n"], t["found"], t["partial"], t["missed"], t["found_text"], t["verdict"]) == (
-        8, 1, 3, 4, "1/8 (12.5%)", "fail")
-    assert t["evidence_found_among_found"] == "1/1 (100.0%)" and t["evidence_found_among_partial"] == "0/3 (0.0%)"
+    assert (t["n"], t["found"], t["partial"], t["missed"], t["found_text"]) == (
+        8, 2, 2, 4, "2/8 (25.0%)")
+    assert "verdict" not in t
+    # Only rows with a gold box count: text-03 and text-07 have none.
+    assert t["evidence_found_among_found"] == "1/1 (100.0%)" and t["evidence_found_among_partial"] == "0/1 (0.0%)"
+    assert t["outcomes"] == {"right": 2, "wrong": 3, "missing": 3} and t["wrong_parts"] == {
+        "year": 1, "label": 1, "number": 1}
+    assert {i: (x["outcome"], x["wrong_parts"]) for i, x in rows.items() if x["outcome"] != "right"} == {
+        "acme-text-02": ("wrong", ["year"]), "acme-text-04": ("missing", []), "acme-text-05": ("missing", []),
+        "acme-text-06": ("missing", []), "acme-text-07": ("wrong", ["label"]),
+        "acme-text-08": ("wrong", ["number"]),  # page 3 still prints 4,560 for the same label: the 999 claim is not current
+        "acme-table-02": ("wrong", ["unit"]), "acme-table-03": ("wrong", ["company or group"])}
     assert t["value_and_unit_on_gold_page"] == "4/8 (50.0%)"
-    assert types[("Acme Limited", "figure")]["verdict"] == "UNMEASURED"
-    assert types[("Mahi Limited", "figure")]["found_text"] == "0/2 (0.0%)"
+    assert types[("Acme Limited", "figure")]["n"] == 0
+    assert types[("Mahi Limited", "figure")]["found_text"] == "2/2 (100.0%)"
     assert ("Mahi Limited", "BRSR", "figure") in {(g["company"], g["document_type"], g["kind"]) for g in data["document_types"]}
     assert data["runs"] == [{"row": "rung 1", "state": "scored"}, {"row": "local escalation", "state": "not run"}]
     a = data["documents"][0]
@@ -164,7 +178,7 @@ def test_seeded_workspace_scores_exactly(ws, gct, scored):
     assert data["adjudication"]["seed"] == 7 and sorted(data["adjudication"]["missed"]) == [
         "acme-table-02", "acme-text-04", "acme-text-05", "acme-text-06", "acme-text-08"]
     sample = {(s["company"], s["kind"]): s["ids"] for s in data["adjudication"]["found_sample"]}
-    assert sample[("Acme Limited", "text")] == ["acme-text-01"] and sample[("Acme Limited", "table")] == ["acme-table-01"]
+    assert sample[("Acme Limited", "text")] == ["acme-text-01", "acme-text-03"] and sample[("Acme Limited", "table")] == ["acme-table-01"]
     assert list(data)[-1] == "aggregate" and data["aggregate"][-1]["kind"] == "all"
     check("measure g2", data)
 
@@ -174,37 +188,38 @@ def test_first_line_names_version_commit_and_scorer_and_report_sits_beside_the_w
     r = gct("measure", "g2", "--gold", scored, "--seed", 1)
     assert r.code == 0, r.err
     first, *rest = r.out.splitlines()
-    assert re.fullmatch(r"published version 1, gct commit ([0-9a-f]{40}(-dirty)?|unknown), scorer version [12]", first)
-    assert any(line.startswith("Acme Limited text: Found 1/8 (12.5%), Partial 3, Missed 4") and line.endswith("; fail")
+    assert re.fullmatch(r"published version 1, gct \S+ commit ([0-9a-f]{40}(-dirty)?|unknown) \((git|export|none)\), "
+                        r"scorer version \d+", first)
+    assert any(line.startswith("Acme Limited text: Found 2/8 (25.0%), Partial 2, Missed 4") and not line.endswith("; fail")
                for line in rest)
     data = gct("measure", "g2", "--gold", scored, "--seed", 1, "--json").data
-    assert list(data)[:3] == ["published_version", "gct_commit", "scorer_version"]
+    assert list(data)[:5] == ["published_version", "gct_commit", "scorer_version", "gct_version", "gct_commit_source"]
     reports = sorted(ws.parent.glob("g2-report-v1-*.json"))
     assert len(reports) == 2 and json.loads(reports[-1].read_text())["rows"] == data["rows"]
     # AC 8: the report never says passed.
-    assert "pass" not in r.out.lower() and "pass" not in reports[-1].read_text().lower()
+    assert "passed" not in r.out.lower() and "passed" not in reports[-1].read_text().lower()
 
 
 # AC 6
 def test_delta_is_attributed_to_the_scorer_or_the_extraction_never_both(ws, gct, scored, monkeypatch):
     first = gct("measure", "g2", "--gold", scored, "--seed", 1, "--json").data
     assert first["delta"] is None
-    monkeypatch.setattr(g2, "SCORER_VERSION", "3")
+    monkeypatch.setattr(g2, "SCORER_VERSION", "4")  # a later scorer than the real one ("3")
     r = gct("measure", "g2", "--gold", scored, "--seed", 1, "--against", first["report_path"])
     assert r.code == 0, r.err
     line = r.out.splitlines()[1]
-    assert line.startswith(f"Scorer delta from run {first['run_id']} (scorer version 2, published version 1): ")
-    assert "Acme Limited text Found 1/8 (12.5%) -> 1/8 (12.5%) (+0)" in line
-    monkeypatch.setattr(g2, "SCORER_VERSION", "2")
-    scope = next(c["id"] for c in gct("claims", "list", "--doc", 1, "--json").data["claims"] if c["value_text"] == "1,234")
+    assert line.startswith(f"Scorer delta from run {first['run_id']} (scorer version 3, published version 1): ")
+    assert "Acme Limited text Found 2/8 (25.0%) -> 2/8 (25.0%) (+0)" in line
+    monkeypatch.setattr(g2, "SCORER_VERSION", "3")
+    scope = next(c["id"] for c in gct("claims", "list", "--doc", 1, "--json").data["claims"] if c["value_text"] == "120")
     gct("infer", "resolve", scope, "--field", "period", "--kind", "fiscal_year", "--start", "2023-04-01",
         "--end", "2024-03-31", *WHO)
     gct("publish", "build")
     d = gct("measure", "g2", "--gold", scored, "--seed", 1, "--against", first["report_path"], "--json").data["delta"]
     text = next(t for t in d["types"] if (t["company"], t["kind"]) == ("Acme Limited", "text"))
     assert (d["attributed_to"], text["after"], text["found_change"], text["partial_change"]) == (
-        "extraction", "2/8 (25.0%)", 1, -1)
-    monkeypatch.setattr(g2, "SCORER_VERSION", "3")
+        "extraction", "3/8 (37.5%)", 1, -1)
+    monkeypatch.setattr(g2, "SCORER_VERSION", "4")  # a later scorer than the real one ("3")
     before = set(ws.parent.glob("g2-report-*"))
     r = gct("measure", "g2", "--gold", scored, "--against", first["report_path"], "--json")
     assert r.code == 4 and "both changed" in r.data["cause"] and set(ws.parent.glob("g2-report-*")) == before
@@ -221,7 +236,7 @@ def test_against_compares_the_version_identity_not_its_number(ws, gct, make_file
     assert gct("workspace", "init", other).code == 0
     monkeypatch.setenv("GCT_WORKSPACE", str(other))
     build(gct, make_file)  # the same documents, published as its own version 1
-    monkeypatch.setattr(g2, "SCORER_VERSION", "3")
+    monkeypatch.setattr(g2, "SCORER_VERSION", "4")  # a later scorer than the real one ("3")
     r = gct("measure", "g2", "--gold", scored, "--against", first["report_path"], "--json")
     assert r.code == 4 and "both changed" in r.data["cause"] and len(list(tmp_path.glob("g2-report-*"))) == 1
 
@@ -268,7 +283,7 @@ def test_refuses_a_company_with_no_current_claims(ws, gct, make_file, tmp_path):
     build(gct, make_file, docs=(("a.pdf", A, "Acme Limited"), ("b.pdf", empty, "Mahi Limited")))
     docs = [DOCS[0], {**DOCS[1], "sha256": hashlib.sha256(empty).hexdigest()}]
     r = gct("measure", "g2", "--gold", write_gold(tmp_path / "gold", docs, {}), "--json")
-    assert r.code == 4 and "no current claims for Mahi Limited" in r.data["cause"] and no_report(ws)
+    assert r.code == 4 and "no current claim in b.pdf" in r.data["cause"] and no_report(ws)
 
 
 def test_refuses_a_read_only_workspace_folder_and_changes_nothing_in_it(ws, gct, make_file, tmp_path):

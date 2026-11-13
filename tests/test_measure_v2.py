@@ -30,7 +30,7 @@ def make_gold_row(
         "boundary": boundary,
         "bbox": bbox or [10, 10, 50, 50],
         "kind": kind,
-        "aliases": [],
+        "key_words": metric.split(),
     }
 
 
@@ -314,10 +314,10 @@ def test_s5_origin_states_and_summarise_unit():
 
     # summarise() tracks automatic vs review-assisted Found counts
     rows = [
-        {"verdict": "Found", "origin": "machine-inferred", "evidence_found": True, "value_elsewhere_in_document": False, "ceiling": []},
-        {"verdict": "Found", "origin": "machine-inferred", "evidence_found": True, "value_elsewhere_in_document": False, "ceiling": []},
-        {"verdict": "Found", "origin": "review-assisted", "evidence_found": True, "value_elsewhere_in_document": False, "ceiling": []},
-        {"verdict": "Partial", "failing": ["period"], "evidence_found": False, "value_elsewhere_in_document": False, "ceiling": []},
+        {"verdict": "Found", "origin": "machine-inferred", "evidence_found": True, "value_elsewhere_in_document": False, "ceiling": [], "outcome": "right", "wrong_parts": []},
+        {"verdict": "Found", "origin": "machine-inferred", "evidence_found": True, "value_elsewhere_in_document": False, "ceiling": [], "outcome": "right", "wrong_parts": []},
+        {"verdict": "Found", "origin": "review-assisted", "evidence_found": True, "value_elsewhere_in_document": False, "ceiling": [], "outcome": "right", "wrong_parts": []},
+        {"verdict": "Partial", "failing": ["period"], "evidence_found": False, "value_elsewhere_in_document": False, "ceiling": [], "outcome": "wrong", "wrong_parts": ["year"]},
     ]
     auto_sum = g2.summarise(rows, review_assisted=False)
     assert auto_sum["found_total"] == 3
@@ -325,11 +325,11 @@ def test_s5_origin_states_and_summarise_unit():
     assert auto_sum["found_review_assisted"] == 1
     assert auto_sum["found"] == 3
     assert auto_sum["found_automatic_text"] == "2/4 (50.0%)"
-    # Automatic gate uses found_automatic (2/4 = 50.0% < 90% target -> fail)
-    assert auto_sum["verdict"] == "fail"
+    assert "verdict" not in auto_sum
+    # The gate counts found_automatic in an automatic run (2) and found_total in a review-assisted one (3).
+    assert (g2.gate_found(rows, False), g2.gate_found(rows, True)) == (2, 3)
 
     rev_sum = g2.summarise(rows, review_assisted=True)
-    # Review-assisted gate uses found_total (3/4 = 75.0% < 90% target -> fail)
     assert rev_sum["found_total"] == 3
     assert rev_sum["found_review_assisted"] == 1
 

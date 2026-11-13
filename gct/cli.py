@@ -1576,7 +1576,7 @@ def _measure_line(t: dict) -> str:
     where = " ".join(str(t[k]) for k in ("company", "document_type", "kind") if k in t)
     return (f"{where}: Found {t['found_text']}, Partial {t['partial']}, Missed {t['missed']}, "
             f"value and unit on the gold page {t['value_and_unit_on_gold_page']}, cannot be Found under rule 1 "
-            f"{t['ceiling']['rows']}/{t['ceiling']['of']}; {t['verdict']}" + ("; re-adjudicate" if t["re_adjudicate"] else ""))
+            f"{t['ceiling']['rows']}/{t['ceiling']['of']}" + ("; re-adjudicate" if t["re_adjudicate"] else ""))
 
 
 def cmd_measure_g2(args) -> None:
@@ -1588,14 +1588,16 @@ def cmd_measure_g2(args) -> None:
                  f"published version {p['published_version']}): "
                  + "; ".join(f"{t['company']} {t['kind']} Found {t['before']} -> {t['after']} ({t['found_change']:+d})"
                              for t in d["types"])]
-    lines = [f"published version {r['published_version']}, gct commit {r['gct_commit']}, scorer version {r['scorer_version']}",
+    lines = [f"published version {r['published_version']}, gct {r['gct_version']} commit {r['gct_commit']} "
+             f"({r['gct_commit_source']}), scorer version {r['scorer_version']}",
              *delta,
-             f"Gold {r['gold']['version']} commit {r['gold']['commit']}. {r['headline']}.",
+             f"Sheet {r['gold']['version']}, manifest {r['gold']['manifest_sha256'][:12]}",
              *map(_measure_line, r["types"]),
              *(f"{x['row']}: {x['state']}" for x in r["runs"]),
              f"Adjudication seed {r['adjudication']['seed']}: {len(r['adjudication']['missed'])} Missed rows, "
              f"{sum(len(s['ids']) for s in r['adjudication']['found_sample'])} sampled Found rows.",
              *(_measure_line(a) for a in r["aggregate"]),
+             r["result"]["line"],
              f"Report: {r['report_path']}"]
     _print(args, r, "\n".join(lines))
 

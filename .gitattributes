@@ -1,3 +1,5 @@
 # Hashed and rebuilt byte for byte by tests/test_viewer.py: no line-ending conversion on checkout.
 viewer/** -text
 gct/viewer_dist/** -text
+# `git archive` writes the commit hash into this file, so an exported copy can name the commit it came from.
+gct/_commit.txt export-subst
