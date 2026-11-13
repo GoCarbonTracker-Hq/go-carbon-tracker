@@ -44,7 +44,7 @@ PNG = b"\x89PNG\r\n\x1a\n"
 # Story M1-3.10's G2 ruler. A new scorer changes G2_SCORER in the same commit that bumps g2.SCORER_VERSION.
 # G2_SHEET is the sha256 of the signed answer sheet's MANIFEST.json (the report's gold.manifest_sha256); it stays
 # None until the sheet is signed, and with None no report can fail the row.
-G2_SCORER, G2_SHEET = "3", None
+G2_SCORER, G2_SHEET = "4", None
 G2_NO_SHEET = "no signed G2 sheet is pinned yet"
 
 
