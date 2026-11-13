@@ -1,8 +1,10 @@
 """Story M1-3.10: key-word labels, the pass mark from the sheet, the GCT version, right/wrong/missing."""
 import hashlib
 import json
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,7 +13,9 @@ import gct as gct_package
 from gct.measure import g2
 from gct.workspace.layout import GctError
 
-from test_measure import DOCS, NO_MARK, build, gold_row, no_report, scored, scrub_git_env, write_gold  # noqa: F401
+from conftest import make_pdf
+from test_measure import A, B, DOCS, NO_MARK, build, gold_row, no_report, scored, scrub_git_env, text_page, write_gold  # noqa: F401
+from test_measure_v2 import make_claim, make_gold_row
 
 gct_version = gct_package.__version__  # the fixture named gct is the CLI runner, so the package has another name
 
@@ -61,8 +65,92 @@ def test_two_facts_on_one_pdf_page_each_get_their_own_claim(ws, gct, make_file, 
     assert got["acme-text-01"]["value_text"] == "4,560" and got["acme-text-02"]["value_text"] == "120"
 
 
+# AC 4, 5, 6
+def score(row, *claims):
+    doc, ws_doc = {"company": "Acme Limited", "document_type": "BRSR"}, {"id": 1}
+    parts = [make_claim(**c) if isinstance(c, dict) else c for c in claims]
+    return g2.score_row({"kind": "text", **row}, doc, ws_doc, [c for c, _ in parts], {c["claim_version_id"]: r for c, r in parts})
+
+
+def row_of(**kw):
+    return {**make_gold_row(**kw), "printed_page": "7"}
+
+
+def test_a_matching_claim_is_right_and_the_row_carries_its_printed_label_and_page():
+    r = score(row_of(), {"id_": 1})
+    assert (r["outcome"], r["wrong_parts"], r["verdict"]) == ("right", [], "Found")
+    assert (r["metric"], r["printed_page"]) == ("energy consumed", "7")
+
+
+@pytest.mark.parametrize("claim,parts,verdict", [
+    ({"value": "9,999"}, ["number"], "Missed"),
+    ({"unit": "kL"}, ["unit"], "Missed"),
+    ({"start": "2022-04-01", "end": "2023-03-31"}, ["year"], "Partial"),
+    ({"metric": "water withdrawn"}, ["label"], "Partial"),
+    ({"boundary": "consolidated"}, ["company or group"], "Partial"),
+    ({"company": "Other Limited"}, ["company"], "Partial"),
+    ({"value": "9,999", "unit": "kL", "metric": "water withdrawn"}, None, "Missed"),   # nothing in common: missing
+])
+def test_a_row_with_a_claim_that_shares_a_label_or_the_number_is_wrong_naming_the_part(claim, parts, verdict):
+    r = score(row_of(), {"id_": 1, **claim})
+    assert r["verdict"] == verdict
+    if parts is None:
+        assert (r["outcome"], r["wrong_parts"], r["claim"]) == ("missing", [], None)
+    else:
+        assert (r["outcome"], r["wrong_parts"], r["claim"]) == ("wrong", parts, 1)   # a wrong-unit claim is not missing
+
+
+def test_a_page_with_no_claim_is_missing_not_wrong():
+    r = score(row_of(page=1), {"id_": 1, "page": 2})
+    assert (r["outcome"], r["wrong_parts"], r["reason"], r["claim"]) == ("missing", [], "page has no current claim", None)
+    assert score(row_of())["outcome"] == "missing"
+
+
+def test_the_wrong_claim_is_chosen_by_key_words_then_fewest_wrong_parts_then_lowest_id():
+    only_number = {"id_": 1, "metric": "water withdrawn", "unit": "kL"}                       # unit, label
+    words_three = {"id_": 2, "value": "9", "unit": "kL", "start": "2022-04-01", "end": "2023-03-31"}  # number, unit, year
+    words_two = {"id_": 3, "value": "8", "unit": "kL"}                                          # number, unit
+    twin = {**words_two, "id_": 4}
+    r = score(row_of(), only_number, words_three)
+    assert (r["claim"], r["wrong_parts"]) == (2, ["number", "unit", "year"])            # key words before fewer parts
+    for order in ((only_number, words_three, words_two, twin), (twin, words_two, words_three, only_number)):
+        r = score(row_of(), *order)
+        assert (r["claim"], r["wrong_parts"], r["outcome"]) == (3, ["number", "unit"], "wrong")   # fewest, then lowest id
+
+
+# AC 6, AC 4 groups
+def test_a_row_without_a_box_reports_null_evidence_and_the_counts_skip_it():
+    found = score({**row_of(), "bbox": None}, {"id_": 1})
+    assert (found["iou"], found["evidence_found"]) == (None, None)
+    boxed = score({**row_of(), "bbox": [10, 10, 50, 50]}, {"id_": 1})
+    assert (boxed["iou"], boxed["evidence_found"]) == (1.0, True)
+    assert score({**row_of(), "bbox": [10, 10, 50, 50]}, {"id_": 1, "page": 2})["evidence_found"] is False
+    s = g2.summarise([found, {**boxed, "id": "x"}])
+    assert (s["evidence_found_among_found"], s["evidence_found_among_partial"]) == ("1/1 (100.0%)", "0/0")
+    none = g2.summarise([found])
+    assert none["evidence_found_among_found"] == "0/0" == none["evidence_found_among_partial"]
+
+
+def test_groups_count_outcomes_and_wrong_parts():
+    rows = [score(row_of(), {"id_": 1}), score(row_of(), {"id_": 1, "unit": "kL"}),
+            score(row_of(), {"id_": 1, "metric": "water"}), score(row_of(page=3), {"id_": 1})]
+    s = g2.summarise(rows)
+    assert s["outcomes"] == {"right": 1, "wrong": 2, "missing": 1}
+    assert s["wrong_parts"] == {"unit": 1, "label": 1}
+
+
+def test_a_document_without_any_current_claim_is_refused_by_name(ws, gct, make_file, tmp_path):
+    empty = make_pdf([text_page(["No figures on this page."])])
+    build(gct, make_file, docs=(("a.pdf", A, "Acme Limited"), ("b.pdf", B, "Mahi Limited"), ("c.pdf", empty, "Acme Limited")))
+    docs = [*DOCS, {"doc": "c.pdf", "sha256": hashlib.sha256(empty).hexdigest(), "company": "Acme Limited",
+                    "document_type": "BRSR"}]
+    rows = {"text": [gold_row("acme-text-01", "a.pdf", 1, "4,560", "MWh", "energy consumed")]}
+    r = gct("measure", "g2", "--gold", write_gold(tmp_path / "gold", docs, rows), "--json")
+    assert r.code == 4 and "c.pdf" in r.data["cause"] and "no current claim" in r.data["cause"] and no_report(ws)
+
+
 # AC 3
-HASH = "0123456789abcdef0123456789abcdef01234567"
+HASH ="0123456789abcdef0123456789abcdef01234567"
 
 
 def committed_repo(path, files):
@@ -112,6 +200,27 @@ def test_the_report_names_the_gct_version_and_where_its_commit_came_from(ws, gct
     data = gct("measure", "g2", "--gold", scored, "--seed", 1, "--json").data
     assert list(data)[:5] == ["published_version", "gct_commit", "scorer_version", "gct_version", "gct_commit_source"]
     assert data["gct_version"] == gct_version and data["gct_commit_source"] in ("git", "export", "none")
+
+
+def test_a_git_archive_export_names_the_commit_it_was_cut_from(ws, gct, scored, tmp_path, monkeypatch):
+    """The real thing: git archive HEAD into a folder with no .git, run the marker from that copy."""
+    root = Path(g2.__file__).resolve().parents[2]
+    scrub_git_env(monkeypatch)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+    if not (root / ".git").exists() or not head:
+        pytest.skip("not a git checkout")
+    export = tmp_path / "export"
+    export.mkdir()
+    tar = subprocess.run(["git", "archive", "HEAD"], cwd=root, capture_output=True, check=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(export)], input=tar, check=True)
+    run = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); from gct import cli; sys.exit(cli.main(sys.argv[2:]))",
+         str(export), "measure", "g2", "--gold", str(scored), "--seed", "1"],
+        cwd=tmp_path, capture_output=True, text=True, env={**os.environ, "GCT_WORKSPACE": str(ws)})
+    assert run.returncode == 0, run.stderr
+    first = run.stdout.splitlines()[0]
+    print("EXPORT PROOF:", first)
+    assert f"commit {head} (export)" in first
 
 
 def test_a_commit_file_beside_the_package_is_committed_and_exported(tmp_path):

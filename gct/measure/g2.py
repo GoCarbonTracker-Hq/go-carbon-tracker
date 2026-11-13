@@ -26,6 +26,9 @@ SCORER_VERSION = "2"
 KINDS = ("text", "table", "figure")
 GOLD_FILES = {"text": "text.jsonl", "table": "tables.jsonl", "figure": "figures.jsonl"}
 FIELDS = ("metric", "entity", "boundary", "period")
+# What can be off on a claim, in report order: (judged field, name in the report).
+PARTS = (("number", "number"), ("unit", "unit"), ("period", "year"), ("metric", "label"),
+         ("boundary", "company or group"), ("entity", "company"))
 CURRENCY = {"inr", "usd", "gbp", "eur"}
 # Gold units with any of these words are units of measure (currency and scale, %, mass, emissions, energy, power,
 # volume, distance, time); any other gold unit is a count noun ("employees", "vehicles", "meetings").
@@ -288,6 +291,7 @@ def _judge(c: dict, row: dict, company: str, refs: list[dict]) -> dict:
         "period": period_ok,
     }
     failing = [f for f in FIELDS if not ok[f]]
+    wrong = [name for part, name in PARTS if not {"number": value, "unit": unit, **ok}[part]]
     verdict = "Missed" if not (value and unit) else "Partial" if failing else "Found"
     box = _evidence_box(refs, row["page"])
     overlap = iou(box, row["bbox"]) if box and row.get("bbox") else 0.0
@@ -308,7 +312,7 @@ def _judge(c: dict, row: dict, company: str, refs: list[dict]) -> dict:
 
     return {
         "claim": c, "verdict": verdict, "failing": failing if verdict == "Partial" else [],
-        "value": value, "iou": overlap,
+        "value": value, "iou": overlap, "wrong_parts": wrong, "key_words": ok["metric"],
         "period_origin": period_origin, "boundary_origin": boundary_origin,
         "origin": row_origin,
         "unrecognised_states": [s for s in (unrec_p, unrec_b) if s is not None],
@@ -334,14 +338,23 @@ def score_row(row: dict, doc: dict, ws_doc: dict, claims: list[dict], refs: dict
     if verdict != "Found":
         elsewhere = any(c["document_id"] == ws_doc["id"] and c["page_number"] != row["page"]
                         and value_match(c["value_text"], str(row["expected_answer"])) for c in claims)
-    c = chosen and chosen["claim"]
+    # right / wrong / missing: wrong when a claim on the page has all the key words or the number. A Found or Partial
+    # row shows its chosen claim; a wrong Missed row shows the claim with the key words first, then the fewest wrong
+    # parts, then the lowest id.
+    near = [j for j in judged if j["key_words"] or j["value"]]
+    outcome = "right" if verdict == "Found" else "wrong" if near else "missing"
+    shown = chosen or min(near, key=lambda j: (not j["key_words"], len(j["wrong_parts"]), j["claim"]["id"]), default=None)
+    c = shown and shown["claim"]
+    boxed = bool(row.get("bbox"))
     return {
         "id": row["id"], "kind": row["kind"], "company": company, "doc": row["doc"],
         "document_type": document_type(doc, row["page"]), "page": row["page"], "verdict": verdict,
         "failing": chosen["failing"] if chosen else [], "reason": reason,
+        "outcome": outcome, "wrong_parts": shown["wrong_parts"] if outcome == "wrong" else [],
+        "metric": row["metric"], "printed_page": row.get("printed_page"),
         "claim": c and c["id"], "value_text": c and c["value_text"], "unit_text": c and c["unit_text"],
-        "metric_text": c and c["metric_text"], "iou": chosen and round(chosen["iou"], 4),
-        "evidence_found": bool(chosen) and chosen["iou"] >= 0.5,
+        "metric_text": c and c["metric_text"], "iou": round(chosen["iou"], 4) if chosen and boxed else None,
+        "evidence_found": (bool(chosen) and chosen["iou"] >= 0.5) if boxed else None,
         "value_elsewhere_in_document": elsewhere, "ceiling": ceiling(row),
         "period_origin": chosen and chosen.get("period_origin"),
         "boundary_origin": chosen and chosen.get("boundary_origin"),
@@ -352,6 +365,12 @@ def score_row(row: dict, doc: dict, ws_doc: dict, claims: list[dict], refs: dict
 
 def _pct(k: int, n: int) -> str:
     return f"{k}/{n} ({100 * k / n:.1f}%)" if n else f"{k}/0"
+
+
+def _evidence(rows: list[dict], verdict: str) -> str:
+    """Evidence found among the rows of a verdict that have a gold box (a row with none says null, not no)."""
+    boxed = [r for r in rows if r["verdict"] == verdict and r["evidence_found"] is not None]
+    return _pct(sum(r["evidence_found"] for r in boxed), len(boxed))
 
 
 def gate_found(rows: list[dict], review_assisted: bool) -> int:
@@ -377,8 +396,10 @@ def summarise(rows: list[dict], review_assisted: bool = False) -> dict:
         "found_automatic": found_auto, "found_automatic_text": _pct(found_auto, n),
         "found_review_assisted": found_reviewed, "found_review_assisted_text": _pct(found_reviewed, n),
         "found_total": found_total,
-        "evidence_found_among_found": _pct(sum(r["evidence_found"] for r in rows if r["verdict"] == "Found"), found_total),
-        "evidence_found_among_partial": _pct(sum(r["evidence_found"] for r in rows if r["verdict"] == "Partial"), partial),
+        "evidence_found_among_found": _evidence(rows, "Found"),
+        "evidence_found_among_partial": _evidence(rows, "Partial"),
+        "outcomes": {o: sum(r["outcome"] == o for r in rows) for o in ("right", "wrong", "missing")},
+        "wrong_parts": dict(Counter(p for r in rows for p in r["wrong_parts"])),
         "value_and_unit_on_gold_page": _pct(found_total + partial, n),
         "partial_failing": dict(Counter(f for r in rows if r["verdict"] == "Partial" for f in r["failing"])),
         "missed_reasons": dict(Counter(r["reason"] for r in rows if r["verdict"] == "Missed")),
@@ -570,9 +591,9 @@ def measure(workspace: str | None, gold: str, seed: int | None = None, against: 
             raise GctError(REFUSED, f"The gold document {name} has no document row in published version {version}.",
                            "Add it with gct doc add, run the stages, then: gct publish build")
         companies = list(dict.fromkeys(d["company"] for d in docs.values()))
-        for company in companies:
-            if not any(c["company"] == company for c in claims):
-                raise GctError(REFUSED, f"Published version {version} has no current claims for {company}.",
+        for name, w in joined.items():
+            if not any(c["document_id"] == w["id"] for c in claims):
+                raise GctError(REFUSED, f"Published version {version} has no current claim in {name}.",
                                "Read and extract its documents, then: gct publish build")
         rows = [score_row(r, docs[r["doc"]], joined[r["doc"]], claims, refs)
                 for r in sorted(gold_rows, key=lambda r: r["id"])]

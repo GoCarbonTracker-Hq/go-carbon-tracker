@@ -158,7 +158,15 @@ def test_seeded_workspace_scores_exactly(ws, gct, scored):
     assert (t["n"], t["found"], t["partial"], t["missed"], t["found_text"]) == (
         8, 2, 2, 4, "2/8 (25.0%)")
     assert "verdict" not in t
-    assert t["evidence_found_among_found"] == "1/2 (50.0%)" and t["evidence_found_among_partial"] == "0/2 (0.0%)"
+    # Only rows with a gold box count: text-03 and text-07 have none.
+    assert t["evidence_found_among_found"] == "1/1 (100.0%)" and t["evidence_found_among_partial"] == "0/1 (0.0%)"
+    assert t["outcomes"] == {"right": 2, "wrong": 3, "missing": 3} and t["wrong_parts"] == {
+        "year": 1, "label": 1, "number": 1}
+    assert {i: (x["outcome"], x["wrong_parts"]) for i, x in rows.items() if x["outcome"] != "right"} == {
+        "acme-text-02": ("wrong", ["year"]), "acme-text-04": ("missing", []), "acme-text-05": ("missing", []),
+        "acme-text-06": ("missing", []), "acme-text-07": ("wrong", ["label"]),
+        "acme-text-08": ("wrong", ["number"]),  # page 3 still prints 4,560 for the same label: the 999 claim is not current
+        "acme-table-02": ("wrong", ["unit"]), "acme-table-03": ("wrong", ["company or group"])}
     assert t["value_and_unit_on_gold_page"] == "4/8 (50.0%)"
     assert types[("Acme Limited", "figure")]["n"] == 0
     assert types[("Mahi Limited", "figure")]["found_text"] == "2/2 (100.0%)"
@@ -275,7 +283,7 @@ def test_refuses_a_company_with_no_current_claims(ws, gct, make_file, tmp_path):
     build(gct, make_file, docs=(("a.pdf", A, "Acme Limited"), ("b.pdf", empty, "Mahi Limited")))
     docs = [DOCS[0], {**DOCS[1], "sha256": hashlib.sha256(empty).hexdigest()}]
     r = gct("measure", "g2", "--gold", write_gold(tmp_path / "gold", docs, {}), "--json")
-    assert r.code == 4 and "no current claims for Mahi Limited" in r.data["cause"] and no_report(ws)
+    assert r.code == 4 and "no current claim in b.pdf" in r.data["cause"] and no_report(ws)
 
 
 def test_refuses_a_read_only_workspace_folder_and_changes_nothing_in_it(ws, gct, make_file, tmp_path):

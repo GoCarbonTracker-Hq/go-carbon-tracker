@@ -203,7 +203,7 @@ def test_measure_g2_refusals_have_no_internals(ws, gct, make_file, tmp_path):
     gold = ["measure", "g2", "--gold"]
     assert "no published version" in assert_refusal(gct, [*gold, write_gold(tmp_path / "g1", docs, {})], 4, names)["cause"]
     gct("publish", "build")
-    assert "no current claims for Mahi Limited" in assert_refusal(
+    assert "no current claim in b.pdf" in assert_refusal(
         gct, [*gold, write_gold(tmp_path / "g2", docs, {})], 4, names)["cause"]
     missing = [*docs, {**DOCS[0], "doc": "c.pdf", "sha256": "1" * 64}]
     assert "c.pdf has no document row" in assert_refusal(

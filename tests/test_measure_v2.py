@@ -314,10 +314,10 @@ def test_s5_origin_states_and_summarise_unit():
 
     # summarise() tracks automatic vs review-assisted Found counts
     rows = [
-        {"verdict": "Found", "origin": "machine-inferred", "evidence_found": True, "value_elsewhere_in_document": False, "ceiling": []},
-        {"verdict": "Found", "origin": "machine-inferred", "evidence_found": True, "value_elsewhere_in_document": False, "ceiling": []},
-        {"verdict": "Found", "origin": "review-assisted", "evidence_found": True, "value_elsewhere_in_document": False, "ceiling": []},
-        {"verdict": "Partial", "failing": ["period"], "evidence_found": False, "value_elsewhere_in_document": False, "ceiling": []},
+        {"verdict": "Found", "origin": "machine-inferred", "evidence_found": True, "value_elsewhere_in_document": False, "ceiling": [], "outcome": "right", "wrong_parts": []},
+        {"verdict": "Found", "origin": "machine-inferred", "evidence_found": True, "value_elsewhere_in_document": False, "ceiling": [], "outcome": "right", "wrong_parts": []},
+        {"verdict": "Found", "origin": "review-assisted", "evidence_found": True, "value_elsewhere_in_document": False, "ceiling": [], "outcome": "right", "wrong_parts": []},
+        {"verdict": "Partial", "failing": ["period"], "evidence_found": False, "value_elsewhere_in_document": False, "ceiling": [], "outcome": "wrong", "wrong_parts": ["year"]},
     ]
     auto_sum = g2.summarise(rows, review_assisted=False)
     assert auto_sum["found_total"] == 3
