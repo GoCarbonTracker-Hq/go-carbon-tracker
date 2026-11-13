@@ -10,7 +10,7 @@ from gct.stages.read import lines as _lines
 from gct.workspace import registry, runs, store
 
 METHOD = "rung1-rules"
-RULES_VERSION = 10
+RULES_VERSION = 11
 READ_FIRST = "read it first: gct read"
 RETRY = "Run gct extract again. Pages already extracted are not extracted twice."
 
@@ -186,6 +186,18 @@ def _extract_unit(text: str) -> str | None:
         if cand_norm in MATCH_UNITS or any(cand_norm.endswith(k) for k in MATCH_UNITS) or "co2" in cand_norm or "joule" in cand_norm or "tonne" in cand_norm:
             return g_clean
     return None
+
+
+def _split_trailing_unit(label: str | None) -> tuple[str | None, str | None]:
+    """(label without its unit, the unit as printed) when the label's last one to five words are a unit GCT knows,
+    longest first; else (label, None). A one-letter ending ("Plant T") and a label that would be empty stay whole."""
+    from gct.stages.match import unit_of
+    words = (label or "").split()
+    for n in range(min(5, len(words) - 1), 0, -1):
+        tail = " ".join(words[-n:])
+        if (n > 1 or len(tail) > 1) and unit_of(tail, None)[2] == "unit":
+            return " ".join(words[:-n]), tail
+    return label, None
 
 
 def _union(ws) -> list:
@@ -377,6 +389,7 @@ def _table_claims(reading: dict):
                         break
                 label = sub_row[at] if at is not None else (_row_label(reading, t, cells[r]) if r < len(cells) else None)
                 row_unit = _extract_unit(raw_sub_row[at]) if at is not None else _extract_unit(label)
+                lab, lab_unit = (label, None) if at is not None or row_unit else _split_trailing_unit(label)
                 for c in range(len(sub_row)):
                     if c == at or c in unit_cols:
                         continue
@@ -398,12 +411,15 @@ def _table_claims(reading: dict):
                     if not col_header_unit and c < len(raw_header):
                         col_header_unit = _unit(raw_header[c])
                     unit = (fig[1] if fig else None) or (sub_row[unit_cols[0]] if unit_cols else None) or col_header_unit or row_unit_cell or row_unit or table_default_unit
+                    tail = not unit and lab_unit  # a unit printed after the row label, only when nothing else gave one
+                    unit = lab_unit if tail else unit
+                    label_here = lab if tail else label
 
                     # R-2, R-4: Table column header joins metric text
                     col_metric = _clean_metric_part(h_clean) if r > 0 else None
-                    metric = label
+                    metric = label_here
                     if col_metric and (not metric or col_metric.lower() not in metric.lower()):
-                        clean_l = _clean_metric_text(label)
+                        clean_l = _clean_metric_text(label_here)
                         clean_c = _clean_metric_text(col_metric)
                         parts = [metric, col_metric]
                         if clean_l and clean_c:
@@ -454,6 +470,8 @@ def _table_claims(reading: dict):
                     row_unit = _extract_unit(row[at]) if at is not None else _extract_unit(label)
                     unit = row_unit_cell or row_unit or table_default_unit
                     metric = label
+                    if not unit and at is None:
+                        metric, unit = _split_trailing_unit(label)
                     if table_title and (not metric or table_title.lower() not in metric.lower()):
                         metric = f"{table_title} {metric}" if metric else table_title
                     for p_idx, pcol in enumerate(parallel_cols):
