@@ -1588,7 +1588,8 @@ def cmd_measure_g2(args) -> None:
                  f"published version {p['published_version']}): "
                  + "; ".join(f"{t['company']} {t['kind']} Found {t['before']} -> {t['after']} ({t['found_change']:+d})"
                              for t in d["types"])]
-    lines = [f"published version {r['published_version']}, gct commit {r['gct_commit']}, scorer version {r['scorer_version']}",
+    lines = [f"published version {r['published_version']}, gct {r['gct_version']} commit {r['gct_commit']} "
+             f"({r['gct_commit_source']}), scorer version {r['scorer_version']}",
              *delta,
              f"Sheet {r['gold']['version']}, manifest {r['gold']['manifest_sha256'][:12]}",
              *map(_measure_line, r["types"]),

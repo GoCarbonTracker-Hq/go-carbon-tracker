@@ -25,7 +25,7 @@ include = ["gct*"]
 [tool.setuptools.package-data]
 "gct.workspace" = ["migrations/*.sql"]
 # The committed viewer build: a plain folder (no __init__.py), so it needs its own glob.
-"gct" = ["viewer_dist/*", "viewer_dist/assets/*"]
+"gct" = ["viewer_dist/*", "viewer_dist/assets/*", "_commit.txt"]
 # The published JSON Schema of the report dataset (story 7.2), copied into every JSON export.
 "gct.reports" = ["*.schema.json"]
 

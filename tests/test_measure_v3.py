@@ -1,13 +1,19 @@
 """Story M1-3.10: key-word labels, the pass mark from the sheet, the GCT version, right/wrong/missing."""
 import hashlib
 import json
+import re
+import subprocess
+from pathlib import Path
 
 import pytest
 
+import gct as gct_package
 from gct.measure import g2
 from gct.workspace.layout import GctError
 
-from test_measure import DOCS, NO_MARK, build, gold_row, no_report, scored, write_gold  # noqa: F401  (scored is a fixture)
+from test_measure import DOCS, NO_MARK, build, gold_row, no_report, scored, scrub_git_env, write_gold  # noqa: F401
+
+gct_version = gct_package.__version__  # the fixture named gct is the CLI runner, so the package has another name
 
 
 # AC 1
@@ -53,6 +59,66 @@ def test_two_facts_on_one_pdf_page_each_get_their_own_claim(ws, gct, make_file, 
     assert got["acme-text-01"]["claim"] != got["acme-text-02"]["claim"]
     assert "energy" in got["acme-text-01"]["metric_text"].lower() and "water" in got["acme-text-02"]["metric_text"].lower()
     assert got["acme-text-01"]["value_text"] == "4,560" and got["acme-text-02"]["value_text"] == "120"
+
+
+# AC 3
+HASH = "0123456789abcdef0123456789abcdef01234567"
+
+
+def committed_repo(path, files):
+    path.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(text, encoding="utf-8")
+    for argv in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                                 "commit", "-qm", "c"]):
+        subprocess.run(["git", *argv], cwd=path, check=True, capture_output=True)
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=path, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_own_checkout_gives_its_head_with_source_git(tmp_path, monkeypatch):
+    scrub_git_env(monkeypatch)
+    head = committed_repo(tmp_path / "repo", {"gct/__init__.py": "", "gct/_commit.txt": "$Format:%H$\n"})
+    assert g2._gct_commit(tmp_path / "repo" / "gct") == (head, "git")
+    (tmp_path / "repo" / "gct" / "__init__.py").write_text("x")
+    assert g2._gct_commit(tmp_path / "repo" / "gct") == (head + "-dirty", "git")
+
+
+def test_a_copy_inside_another_repository_does_not_report_that_repositorys_head(tmp_path, monkeypatch):
+    scrub_git_env(monkeypatch)
+    committed_repo(tmp_path / "other", {"README": "r", "vendor/gct/__init__.py": "", "vendor/gct/_commit.txt": "$Format:%H$"})
+    assert g2._gct_commit(tmp_path / "other" / "vendor" / "gct") == ("unknown", "none")
+    (tmp_path / "other" / "vendor" / "gct" / "_commit.txt").write_text(HASH + "\n")
+    assert g2._gct_commit(tmp_path / "other" / "vendor" / "gct") == (HASH, "export")
+
+
+@pytest.mark.parametrize("text,expected", [
+    (HASH, (HASH, "export")), (HASH + "\n", (HASH, "export")),
+    ("$Format:%H$\n", ("unknown", "none")), (HASH[:39], ("unknown", "none")), (HASH + "0", ("unknown", "none")),
+    ("g" * 40, ("unknown", "none")), ("", ("unknown", "none"))])
+def test_an_export_names_its_commit_only_from_forty_hex_characters(tmp_path, monkeypatch, text, expected):
+    scrub_git_env(monkeypatch)
+    (tmp_path / "gct").mkdir()
+    (tmp_path / "gct" / "_commit.txt").write_text(text, encoding="utf-8")
+    assert g2._gct_commit(tmp_path / "gct") == expected
+    assert g2._gct_commit(tmp_path / "nowhere" / "gct") == ("unknown", "none")  # no folder, no file
+
+
+def test_the_report_names_the_gct_version_and_where_its_commit_came_from(ws, gct, scored):
+    r = gct("measure", "g2", "--gold", scored, "--seed", 1)
+    first = r.out.splitlines()[0]
+    assert re.fullmatch(rf"published version 1, gct {re.escape(gct_version)} commit ([0-9a-f]{{40}}(-dirty)?|unknown)"
+                        r" \((git|export|none)\), scorer version \d+", first)
+    data = gct("measure", "g2", "--gold", scored, "--seed", 1, "--json").data
+    assert list(data)[:5] == ["published_version", "gct_commit", "scorer_version", "gct_version", "gct_commit_source"]
+    assert data["gct_version"] == gct_version and data["gct_commit_source"] in ("git", "export", "none")
+
+
+def test_a_commit_file_beside_the_package_is_committed_and_exported(tmp_path):
+    root = Path(g2.__file__).resolve().parents[2]
+    assert (root / "gct" / "_commit.txt").read_text().strip() == "$Format:%H$"
+    assert "gct/_commit.txt export-subst" in (root / ".gitattributes").read_text().splitlines()
+    assert '"_commit.txt"' in (root / "pyproject.toml").read_text()
 
 
 # AC 2. The seeded sheet has 13 rows; 3 are Found with every dependent field machine-inferred, and 2 more are

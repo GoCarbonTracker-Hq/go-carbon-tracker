@@ -180,11 +180,12 @@ def test_first_line_names_version_commit_and_scorer_and_report_sits_beside_the_w
     r = gct("measure", "g2", "--gold", scored, "--seed", 1)
     assert r.code == 0, r.err
     first, *rest = r.out.splitlines()
-    assert re.fullmatch(r"published version 1, gct commit ([0-9a-f]{40}(-dirty)?|unknown), scorer version [12]", first)
+    assert re.fullmatch(r"published version 1, gct \S+ commit ([0-9a-f]{40}(-dirty)?|unknown) \((git|export|none)\), "
+                        r"scorer version \d+", first)
     assert any(line.startswith("Acme Limited text: Found 2/8 (25.0%), Partial 2, Missed 4") and not line.endswith("; fail")
                for line in rest)
     data = gct("measure", "g2", "--gold", scored, "--seed", 1, "--json").data
-    assert list(data)[:3] == ["published_version", "gct_commit", "scorer_version"]
+    assert list(data)[:5] == ["published_version", "gct_commit", "scorer_version", "gct_version", "gct_commit_source"]
     reports = sorted(ws.parent.glob("g2-report-v1-*.json"))
     assert len(reports) == 2 and json.loads(reports[-1].read_text())["rows"] == data["rows"]
     # AC 8: the report never says passed.

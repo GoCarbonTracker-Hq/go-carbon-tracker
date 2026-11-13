@@ -425,7 +425,7 @@ Amounts are USD. `spent` is the cost of every attempt so far: the cost the provi
 `reading_steps` lists the stages that call an adapter. It is empty in this version: a configured adapter changes nothing about reading. `path` is the configuration file looked for (`$GCT_MODELS`, else `~/.config/gct/models.toml`). `api_key_env` is the name of the environment variable that holds the key (null for none); `key_set` says whether it is set. The key itself is never printed.
 
 ## measure g2
-- top: published_version, gct_commit, scorer_version, status, run_id, report_path, workspace, published, gold, result, delta, rows, types, document_types, documents, runs, adjudication, aggregate
+- top: published_version, gct_commit, scorer_version, gct_version, gct_commit_source, status, run_id, report_path, workspace, published, gold, result, delta, rows, types, document_types, documents, runs, adjudication, aggregate
 - published: workspace, built_at, history_mark, sha256
 - gold: folder, version, commit, sha256, manifest_sha256
 - result: right, rows, pass_mark, found_not_counted, verdict, line

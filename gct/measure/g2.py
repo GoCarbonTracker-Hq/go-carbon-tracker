@@ -161,6 +161,26 @@ def _git_head(folder: Path) -> str:
     return r.stdout.strip() + ("-dirty" if st.returncode != 0 or st.stdout.strip() else "")
 
 
+def _gct_commit(package: Path) -> tuple[str, str]:
+    """(commit, source) of the running gct package folder: its own checkout's HEAD ("git"; never the HEAD of an
+    enclosing repository the folder was only copied into), else the 40 hex characters `git archive` wrote into
+    _commit.txt ("export"), else ("unknown", "none")."""
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=package, capture_output=True, text=True,
+                             timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        top = ""
+    if top and Path(top).resolve() == package.resolve().parent:
+        head = _git_head(package)
+        if head != "unknown":
+            return head, "git"
+    try:
+        text = (package / "_commit.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        text = ""
+    return (text, "export") if re.fullmatch(r"[0-9a-f]{40}", text) else ("unknown", "none")
+
+
 def load_gold(folder: Path) -> tuple[dict, dict, list[dict]]:
     """(manifest, documents by file name, rows) after checking every scored file against MANIFEST.json."""
     folder = Path(folder).expanduser()
@@ -586,9 +606,10 @@ def measure(workspace: str | None, gold: str, seed: int | None = None, against: 
     if change and ledger:
         change["ledger"] = ledger
         change["ledger_file"] = str(report_path.with_name(report_path.name.replace("g2-report-", "g2-ledger-").replace(".json", ".jsonl")))
+    commit, commit_source = _gct_commit(Path(gct.__file__).parent)
     report = {
-        "published_version": version, "gct_commit": _git_head(Path(gct.__file__).parent),
-        "scorer_version": SCORER_VERSION, "status": "ok", "run_id": run_id, "report_path": str(report_path),
+        "published_version": version, "gct_commit": commit, "scorer_version": SCORER_VERSION,
+        "gct_version": gct.__version__, "gct_commit_source": commit_source, "status": "ok", "run_id": run_id, "report_path": str(report_path),
         "workspace": str(root), "published": identity,
         "gold": {"folder": str(Path(gold).expanduser().resolve()), "version": manifest.get("gold_version"),
                  "commit": _git_head(Path(gold).expanduser()), "sha256": manifest.get("sha256", {}),
