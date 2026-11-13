@@ -506,6 +506,17 @@ def test_stated_once_units_yield_to_existing_sources():
     assert out["Waste (in kg)"] == "kg" and out["Other"] == "metric tonnes"
 
 
+def test_a_bracket_in_running_text_is_not_a_table_unit():
+    """3.15: Mahindra p162 "(Net)" and p167 "(Rs.)" sat in prose or captions above tables of other things."""
+    out = _stated([(120.0, [("Options at the price", "44,113")])], heads=[(105.0, "Average price per share (Rs.)")])
+    assert out["Options at the price"] is None
+    out = _stated([(120.0, [("Deferred tax assets (Net)", "22,869"), ("Other row", "5")])],
+                  heads=[(105.0, "Deferred tax Assets / (Liabilities) (Net)")])
+    assert out["Other row"] is None  # the first row's own "(Net)" is the existing row-unit rule, not this story's
+    out = _stated([(120.0, [("Row", "1")])], heads=[(105.0, "Waste (in metric tonnes) as reported by the plant")])
+    assert out["Row"] is None
+
+
 def test_stated_once_unit_reaches_the_parallel_column_too():
     """3.15: the column right of the table (the earlier-year figure on the Tata pages) takes the same unit as its row."""
     words = _wordline("Energy (in GJ)", 101.0) + _wordline("Fuel (B)", 113.0)

@@ -367,9 +367,12 @@ def _clean_table_title(text: str | None) -> str | None:
 
 
 def _bracket_unit(text: str | None) -> str | None:
-    """3.15: the unit in a bracket of text, as printed without its leading "in"."""
+    """3.15: the unit in a bracket of text, as printed without its leading "in", when GCT knows it as a unit
+    ("(Net)" and "(Rs.)" in running text are not the unit of a table)."""
+    from gct.stages.match import unit_of
     u = _extract_unit(text or "")
-    return re.sub(r"^in\s+", "", u, flags=re.I) if u else None
+    u = re.sub(r"^in\s+", "", u, flags=re.I) if u else None
+    return u if u and unit_of(u, None)[2] == "unit" else None
 
 
 def _ratio(label: str | None) -> bool:
@@ -412,7 +415,8 @@ def _heading_units(reading: dict, t: int, cells: list) -> list:
     out, run = [], []
     for ln in sorted(lines, key=lambda ln: min(w["top"] for w in ln)) + [None]:
         if run and (ln is None or min(w["top"] for w in ln) - max(w["bottom"] for w in run[-1]) >= 4):
-            u = _bracket_unit(" ".join(w["text"] for r in run for w in r))
+            text = " ".join(w["text"] for r in run for w in r)
+            u = _bracket_unit(text) if re.search(r"\(\s*in\s[^()]*\)\s*$", text) else None  # the heading ends in "(in <unit>)"
             if u:
                 out.append((max(w["bottom"] for w in run[-1]), u))
             run = []
