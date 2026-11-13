@@ -268,7 +268,7 @@ def test_scan_fails_with_no_export_folder(tmp_path):
 SHEET = "ab" * 32  # a stand-in for the signed sheet's MANIFEST.json sha256 (no sheet is signed yet)
 
 
-def g2_report(tmp_path, right=10, rows=45, mark=30, scorer="3", sheet=SHEET, workspace="/runs/automatic-75fba9a/ws"):
+def g2_report(tmp_path, right=10, rows=45, mark=30, scorer="4", sheet=SHEET, workspace="/runs/automatic-75fba9a/ws"):
     """A synthetic gct measure g2 report with the result key shape; mark None is a sheet without a pass mark."""
     verdict = ("no pass mark" if mark is None else "at or above the pass mark, before adjudication" if right >= mark
                else "below the pass mark")
@@ -304,7 +304,7 @@ def test_g2_below_the_pass_mark_gives_fail_measured_not_passed(tmp_path, pinned)
     assert g2["status"] == "fail" and "measured, not passed" in g2["reason"]
     assert "Right 10 of 45 rows. Pass mark: at least 30." in g2["reason"]
     text = "\n".join(g2["lines"])
-    assert "scorer_version 3 (expected 3)" in text and f"sheet {SHEET} (expected {SHEET})" in text
+    assert "scorer_version 4 (expected 4)" in text and f"sheet {SHEET} (expected {SHEET})" in text
     assert "automatic run 20261021T132603934294Z, workspace /runs/automatic-75fba9a/ws" in text
     assert "result: 10/45, Wilson 95% 0.125 to 0.363, below the pass mark" in text
     assert f"gct_commit e931eeb34ebaed81acd15e4527291141455b99f4 beside HEAD {'a' * 40}" in text
@@ -339,7 +339,7 @@ def test_g2_report_with_another_scorer_or_sheet_is_refused(tmp_path, pinned, fie
     path = g2_report(tmp_path, **({"scorer": "2"} if field == "scorer" else {"sheet": "0" * 64}))
     with pytest.raises(acceptance.Refused) as e:
         acceptance.load_g2(path)
-    assert ("scorer_version 2 (expected 3)" if field == "scorer" else f"manifest_sha256 {'0' * 64} (expected {SHEET})") in str(e.value)
+    assert ("scorer_version 2 (expected 4)" if field == "scorer" else f"manifest_sha256 {'0' * 64} (expected {SHEET})") in str(e.value)
 
 
 def test_g2_report_without_a_result_is_refused(tmp_path):
@@ -594,7 +594,7 @@ def test_show_masks_the_home_folder_as_a_whole_name(monkeypatch, capsys):
 def test_g2_refusal_comes_before_the_folder(tmp_path, capsys, no_folder):
     """Section 5 probe 2: scorer "2" is refused and nothing is made."""
     assert acceptance.main(["--g2-report", str(g2_report(tmp_path, scorer="2"))]) == 2
-    assert "scorer_version 2 (expected 3)" in capsys.readouterr().out
+    assert "scorer_version 2 (expected 4)" in capsys.readouterr().out
 
 
 def test_a_g2_report_the_row_cannot_be_read_from_is_refused_before_the_folder(tmp_path, capsys, no_folder):

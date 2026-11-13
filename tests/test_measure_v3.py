@@ -196,8 +196,8 @@ def test_the_report_names_the_gct_version_and_where_its_commit_came_from(ws, gct
     r = gct("measure", "g2", "--gold", scored, "--seed", 1)
     first = r.out.splitlines()[0]
     assert re.fullmatch(rf"published version 1, gct {re.escape(gct_version)} commit ([0-9a-f]{{40}}(-dirty)?|unknown)"
-                        r" \((git|export|none)\), scorer version 3", first)
-    assert g2.SCORER_VERSION == "3"
+                        r" \((git|export|none)\), scorer version 4", first)
+    assert g2.SCORER_VERSION == "4"
     data = gct("measure", "g2", "--gold", scored, "--seed", 1, "--json").data
     assert list(data)[:5] == ["published_version", "gct_commit", "scorer_version", "gct_version", "gct_commit_source"]
     assert data["gct_version"] == gct_version and data["gct_commit_source"] in ("git", "export", "none")
@@ -309,3 +309,62 @@ def test_the_sheet_is_named_by_its_manifest_sha256(ws, gct, scored):
     assert data["gold"]["manifest_sha256"] == sha and "commit" in data["gold"]
     out = gct("measure", "g2", "--gold", scored, "--seed", 1).out
     assert f"Sheet test-gold, manifest {sha[:12]}" in out and "Gold test-gold commit" not in out
+
+
+# Story M1-3.11 AC 3: another spelling of the same unit is the same unit.
+@pytest.mark.parametrize("claim,gold", [
+    ("t CO2e", "tCO2e"), ("Metric tonnes of CO2", "tCO2"), ("Kilolitres", "kL"),
+    ("Rs. crores", "₹ crore"), ("metric tonnes", "tonnes"),
+])
+def test_equal_units_pass(claim, gold):
+    assert g2.unit_match(claim, gold) is True
+
+
+# AC 2: different stays different (the table is "same unit", never "same substance" or a conversion).
+@pytest.mark.parametrize("claim,gold", [
+    ("tCO2", "tCO2e"), ("tCO2e", "tCO2"), ("kg", "tonnes"), ("₹ crore", "₹ lakh"), ("₹ crore", "INR"),
+    ("GJ - Giga Joules", "GJ"), ("Metric tonnes of CO2 equivalent", "tCO2"), ("widgets", "gadgets"),
+])
+def test_different_units_fail(claim, gold):
+    assert g2.unit_match(claim, gold) is False
+
+
+def test_a_unit_outside_the_table_passes_only_as_an_equal_string():
+    assert g2.unit_match("GJ - Giga Joules", "gj - giga joules") is True
+    assert g2.unit_via_table("GJ - Giga Joules", "gj - giga joules") is False
+
+
+# AC 1: unit_via_table is true only when the table, not unit_key, made the pair equal.
+def test_unit_via_table_is_false_for_a_pair_that_is_equal_as_strings():
+    assert g2.unit_via_table("tCO2e", "t CO2e") is False   # unit_key already joins these
+    assert g2.unit_via_table("kL", "kL") is False
+    assert g2.unit_via_table("Rs. crores", "₹ crore") is True
+    assert g2.unit_via_table("tCO2", "tCO2e") is False
+
+
+# AC 4
+def test_a_claim_with_no_unit_fails_a_kilolitre_row_but_passes_a_count_row():
+    assert g2.is_measure("kilolitres") is True
+    assert g2.unit_match(None, "kilolitres") is False
+    assert g2.unit_match(None, "employees") is True
+
+
+def test_a_table_unit_the_extractor_lacks_gets_the_ceiling_reason():
+    assert "kilolitres" not in g2.EXTRACTOR_UNITS
+    assert "unit not in the extractor's vocabulary" in g2.ceiling(row_of(unit="kilolitres"))
+
+
+# AC 5
+def test_the_row_says_when_the_table_made_the_unit_equal():
+    via = score(row_of(unit="₹ crore"), {"id_": 1, "unit": "Rs. crores"})
+    plain = score(row_of(unit="MWh"), {"id_": 1, "unit": "MWh"})
+    none = score(row_of(), {"id_": 1, "page": 2})
+    assert via["unit_via_table"] is True and plain["unit_via_table"] is False and none["unit_via_table"] is None
+
+
+def test_the_report_names_the_unit_table_version_after_the_commit_source(ws, gct, scored):
+    from gct.stages import match
+    data = gct("measure", "g2", "--gold", scored, "--seed", 1, "--json").data
+    assert list(data)[:6][-1] == "unit_table_version" and data["unit_table_version"] == match.UNITS_VERSION
+    assert g2.SCORER_VERSION == "4"
+    assert all("unit_via_table" in r for r in data["rows"])

@@ -19,10 +19,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import gct
+from gct.stages import match
 from gct.workspace import layout, published
 from gct.workspace.layout import NOT_FOUND, REFUSED, GctError
 
-SCORER_VERSION = "3"
+SCORER_VERSION = "4"
 KINDS = ("text", "table", "figure")
 GOLD_FILES = {"text": "text.jsonl", "table": "tables.jsonl", "figure": "figures.jsonl"}
 FIELDS = ("metric", "entity", "boundary", "period")
@@ -96,7 +97,7 @@ def unit_key(unit: str) -> str:
 
 def is_measure(unit: str) -> bool:
     key = unit_key(unit)
-    return "%" in key or bool(set(key.split()) & MEASURE_WORDS)
+    return "%" in key or bool(set(key.split()) & MEASURE_WORDS) or match.unit_of(unit, None)[0] is not None
 
 
 def value_match(value_text: str, expected: str) -> bool:
@@ -129,7 +130,16 @@ def unit_match(claim_unit: str | None, gold_unit: str | None, metric_text: str |
             return False
         metric_norm = f" {normalize(metric_text)} "
         return f" {group} " in metric_norm
-    return unit_key(claim_unit) == unit_key(gold_unit)
+    return unit_key(claim_unit) == unit_key(gold_unit) or unit_via_table(claim_unit, gold_unit)
+
+
+def unit_via_table(claim_unit: str | None, gold_unit: str | None) -> bool:
+    """Equal only through GCT's unit table: the same family and the same factor, and not already equal under unit_key.
+    Never a conversion (tco2 is not tco2e, kg is not tonnes)."""
+    if claim_unit is None or gold_unit is None or unit_key(claim_unit) == unit_key(gold_unit):
+        return False
+    (cf, cx, _), (gf, gx, _) = match.unit_of(claim_unit, None), match.unit_of(gold_unit, None)
+    return cf is not None and cf == gf and cx == gx
 
 
 def metric_match(metric_text: str | None, row: dict) -> bool:
@@ -258,6 +268,7 @@ def _evidence_box(refs: list[dict], page: int):
 def _judge(c: dict, row: dict, company: str, refs: list[dict]) -> dict:
     value = value_match(c["value_text"], str(row["expected_answer"]))
     unit = unit_match(c["unit_text"], row["unit"], c.get("metric_text"))
+    via_table = unit and unit_via_table(c["unit_text"], row["unit"])
     p = row["period"] or {}
 
     # S-5: origin classification
@@ -311,7 +322,7 @@ def _judge(c: dict, row: dict, company: str, refs: list[dict]) -> dict:
             row_origin = "unresolved"
 
     return {
-        "claim": c, "verdict": verdict, "failing": failing if verdict == "Partial" else [],
+        "claim": c, "unit_via_table": via_table, "verdict": verdict, "failing": failing if verdict == "Partial" else [],
         "value": value, "iou": overlap, "wrong_parts": wrong, "key_words": ok["metric"],
         "period_origin": period_origin, "boundary_origin": boundary_origin,
         "origin": row_origin,
@@ -360,6 +371,7 @@ def score_row(row: dict, doc: dict, ws_doc: dict, claims: list[dict], refs: dict
         "boundary_origin": chosen and chosen.get("boundary_origin"),
         "origin": chosen and chosen.get("origin"),
         "boundary_detail": c and c.get("boundary_detail"),
+        "unit_via_table": shown and shown["unit_via_table"],
     }
 
 
@@ -630,7 +642,8 @@ def measure(workspace: str | None, gold: str, seed: int | None = None, against: 
     commit, commit_source = _gct_commit(Path(gct.__file__).parent)
     report = {
         "published_version": version, "gct_commit": commit, "scorer_version": SCORER_VERSION,
-        "gct_version": gct.__version__, "gct_commit_source": commit_source, "status": "ok", "run_id": run_id, "report_path": str(report_path),
+        "gct_version": gct.__version__, "gct_commit_source": commit_source,
+        "unit_table_version": match.UNITS_VERSION, "status": "ok", "run_id": run_id, "report_path": str(report_path),
         "workspace": str(root), "published": identity,
         "gold": {"folder": str(Path(gold).expanduser().resolve()), "version": manifest.get("gold_version"),
                  "commit": _git_head(Path(gold).expanduser()), "sha256": manifest.get("sha256", {}),
