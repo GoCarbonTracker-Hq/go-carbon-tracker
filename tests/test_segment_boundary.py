@@ -197,7 +197,7 @@ def test_ac4_scorer_v2_scores_segment_found_and_partial():
         "content_type": "figure",
         "source": "table",
         "metric": "Scope 1",
-        "aliases": [],
+        "key_words": ["scope", "1"],
         "verify_status": "VERIFIED",
     }
 

@@ -30,19 +30,24 @@ A = make_pdf([
 B = make_pdf([text_page(FY_LINES + ["Energy consumed FY24 50 MWh"]), text_page(["Water withdrawn FY24 9 kL"])])
 
 
-def gold_row(id_, doc, page, answer, unit, metric, period=FY, boundary="unstated", bbox=None):
+def gold_row(id_, doc, page, answer, unit, metric, period=FY, boundary="unstated", bbox=None, key_words=None):
     return {"id": id_, "doc": doc, "page": page, "expected_answer": answer, "unit": unit, "metric": metric,
-            "aliases": [], "boundary": boundary, "period": period, "bbox": bbox, "verify_status": "VERIFIED"}
+            "key_words": metric.split() if key_words is None else key_words, "boundary": boundary, "period": period,
+            "bbox": bbox, "verify_status": "VERIFIED"}
 
 
-def write_gold(folder, documents, rows):
+NO_MARK = object()  # write_gold leaves pass_mark out of MANIFEST.json
+
+
+def write_gold(folder, documents, rows, pass_mark=NO_MARK):
     """A gold folder whose MANIFEST.json holds the sha256 of the files as written."""
     folder.mkdir()
     (folder / "documents.json").write_text(json.dumps({"documents": documents}), encoding="utf-8")
     for kind, name in g2.GOLD_FILES.items():
         (folder / name).write_text("".join(json.dumps(r) + "\n" for r in rows.get(kind, [])), encoding="utf-8")
     sha = {n: hashlib.sha256((folder / n).read_bytes()).hexdigest() for n in ["documents.json", *g2.GOLD_FILES.values()]}
-    (folder / "MANIFEST.json").write_text(json.dumps({"gold_version": "test-gold", "sha256": sha}), encoding="utf-8")
+    manifest = {"gold_version": "test-gold", "sha256": sha, **({} if pass_mark is NO_MARK else {"pass_mark": pass_mark})}
+    (folder / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
     return folder
 
 

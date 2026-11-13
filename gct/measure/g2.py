@@ -134,8 +134,7 @@ def metric_match(metric_text: str | None, row: dict) -> bool:
     if metric_text is None:
         return False
     text = f" {normalize(metric_text)} "
-    names = [normalize(n) for n in [row["metric"], *(row.get("aliases") or [])] if n]
-    return any(n and f" {n} " in text for n in names)
+    return all(f" {normalize(w)} " in text for w in row["key_words"])
 
 
 def iou(a, b) -> float:
@@ -188,6 +187,10 @@ def load_gold(folder: Path) -> tuple[dict, dict, list[dict]]:
         if r["doc"] not in docs:
             raise GctError(REFUSED, f"Gold row {r['id']} cites {r['doc']}, which documents.json does not list.",
                            "Fix the gold folder (a new gold version).")
+        words = r.get("key_words")
+        if not isinstance(words, list) or not words or not all(isinstance(w, str) and normalize(w) for w in words):
+            raise GctError(REFUSED, f"Gold row {r['id']} has no usable key_words: a non-empty list of words that each"
+                                    " hold a letter or digit.", "Fix the gold folder (a new gold version).")
     return manifest, docs, rows
 
 

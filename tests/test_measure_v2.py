@@ -30,7 +30,7 @@ def make_gold_row(
         "boundary": boundary,
         "bbox": bbox or [10, 10, 50, 50],
         "kind": kind,
-        "aliases": [],
+        "key_words": metric.split(),
     }
 
 
