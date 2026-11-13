@@ -330,6 +330,32 @@ def test_word_label_parent_survives_a_nil_row_above():
     assert out["t0r1c0"].startswith("No. of fatalities Workers")  # the rest is the header cell "Nil" joining, as before
 
 
+def test_word_label_wrong_parent_cases_stay_short():
+    """3.13 run 1 read-back: a bullet-only head, a long text above, or a two-line row above gives no parent."""
+    out = _labels(_word_table([
+        [("(iv)", 20, 40), ("Sent", 50, 70), ("to", 73, 85), ("third-parties", 88, 150)],  # bullet, then long text
+        [("-", 50, 55), ("No", 58, 70), ("treatment", 73, 120)],
+        [("Share", 20, 45), ("of", 48, 58), ("a.", 100, 108), ("Purchases", 111, 150), ("with", 153, 175), ("related", 178, 215)],
+        [("b.", 100, 108), ("Sales", 111, 135)],                                           # tail of four words
+        [("4", 20, 30), ("Industrial", 60, 100), ("Businesses", 103, 150)],
+        [("Consumer", 60, 100), ("Services", 103, 150)],
+        [("Total", 60, 100)]]))
+    assert out["t0r1c0"] == "- No treatment"
+    assert out["t0r3c0"] == "b. Sales"
+    assert out["t0r6c0"] == "Total"
+
+
+def test_cell_label_bullet_indicator_and_slash_category_are_not_sub_lines():
+    """3.13 run 1 read-back: "II." is a bullet, not an indicator; a currency pair is a value, not a category."""
+    out = _cell_claims(_cell_table([
+        ["Item", "Name", "FY25"],
+        ["II.", "Equity share capital", "5"], ["", "Reserves", "6"],
+        ["Rate", "USD / INR", "7"], ["", "EUR / INR", "8"]]))
+    assert out["t0r1c2"]["metric_text"] == "Equity share capital"
+    assert out["t0r2c2"]["metric_text"] == "Reserves"
+    assert out["t0r3c1"]["value_text"] == "USD / INR"
+
+
 def test_word_label_is_unchanged_when_the_sub_line_is_not_one():
     """3.13 AC 3/4: no parent from a row without words left of the column, a wrapped line, or a wider label."""
     out = _labels(_word_table([

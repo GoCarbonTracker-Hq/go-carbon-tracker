@@ -52,6 +52,7 @@ FOOTNOTE_RE = re.compile(r"^[\*#†\^]+$|^\([a-g]\)$", re.I)
 HEADER_BAND = 30
 WORD_GAP = 6
 BOUNDARY = re.compile(r"(?:standalone|consolidated)\*?", re.I)
+BULLET = re.compile(r"\(?(?:[ivxlcdm]+|\d+|[a-z])[.)]?", re.I)  # an item number or letter: "II.", "(iv)", "4", "a."
 DASHES = ("-", "–", "—")  # a dash cell is empty, never a row label (Tata AR p134 row 5: "-", "-", "699.80")
 # A comparison year: the period right after a comparison phrase, for every text figure. No change-word gate: Tata AR
 # p135 prints "volumes have decreased by" and "12% as compared to FY23." on two lines.
@@ -275,16 +276,23 @@ def _row_label(reading: dict, t: int, cells_row: list) -> str | None:
     return _words_label(_row_words(reading, cells_row))
 
 
-def _with_parent(prev: list | None, cur: list | None) -> list | None:
-    """3.13: a sub-line ("Workers") printed under the last word of the row above ("... injuries Employees"), whose
-    row has words left of that column, takes that left part as its parent. Anything else is returned as it is."""
+def _parent(prev: list | None, prev_head: list, cur: list | None) -> list:
+    """3.13: the parent words of a sub-line ("Workers") printed under the last one or two words of the single-line row
+    above ("... injuries Employees"), when that row has words left of that column. The row above may itself be a
+    sub-line (its parent is then the parent). Anything else, a bullet-only head included, has no parent: []."""
     if not prev or not cur:
-        return cur
+        return []
     x = min(w["x0"] for w in cur)
+
+    def under(tail):
+        return abs(min(w["x0"] for w in tail) - x) <= 3 and max(w["x1"] for w in cur) <= max(w["x1"] for w in tail) + 3
+    if prev_head:
+        return prev_head if under(prev) and len(_lines(cur)) == 1 else []
     head, tail = [w for w in prev if w["x1"] <= x], [w for w in prev if w["x1"] > x]
-    if not head or not tail or min(w["x0"] for w in tail) < x - 3 or max(w["x1"] for w in cur) > max(w["x1"] for w in tail) + 3:
-        return cur
-    return head + cur
+    if not head or not tail or len(tail) > 2 or not under(tail) or len(_lines(prev)) > 1 or len(_lines(cur)) > 1 \
+            or all(BULLET.fullmatch(w["text"]) for w in head):
+        return []
+    return head
 
 
 def _cell_labels(rows: list) -> dict:
@@ -295,7 +303,7 @@ def _cell_labels(rows: list) -> dict:
         return bool(s) and s not in DASHES and not _cell_figure(s) and not _is_unit_cell(s)
 
     def category(s):  # a short plain word or two; a Yes/No answer or anything with a digit is a value, not a category
-        return text(s) and not re.search(r"\d", s) and len(s.split()) <= 4 and not re.fullmatch(r"(?i)yes|no|n/?a|nil|none|unit|units|uom", s)
+        return text(s) and not re.search(r"\d|/", s) and len(s.split()) <= 4 and not re.fullmatch(r"(?i)yes|no|n/?a|nil|none|unit|units|uom", s)
     out, subs, ind = {}, False, None
     for r in range(1, len(rows)):
         row = [_clean(c) for c in rows[r]]
@@ -303,7 +311,7 @@ def _cell_labels(rows: list) -> dict:
         if at is not None and ind and at == ind[0] + 1 and category(row[at]):
             out[r] = (at, f"{ind[1]} {row[at]}")
             subs = True
-        elif at is not None and at + 1 < len(row) and text(row[at]) and category(row[at + 1]):
+        elif at is not None and at + 1 < len(row) and text(row[at]) and not BULLET.fullmatch(row[at]) and category(row[at + 1]):
             ind = (at, row[at])
             out[r] = (at + 1, f"{row[at]} {row[at + 1]}")
         else:
@@ -403,7 +411,7 @@ def _table_claims(reading: dict):
                     break
 
         _joined = _cell_labels(raw_rows)
-        prev_words = None  # the words left of the table on the row above, for a sub-line that takes its parent
+        prev_words, prev_head = None, []  # the words left of the table on the row above, for a sub-line that takes its parent
         for r, row in enumerate(raw_rows):
             cell_lines = [(c or "").split("\n") for c in row]
             max_l = max((len(cl) for cl in cell_lines), default=1)
@@ -439,10 +447,12 @@ def _table_claims(reading: dict):
                 elif at is not None:
                     label = sub_row[at]
                     # a one-cell row ("Nil") has its words left of the table; keep them as the row above for the next sub-line
-                    prev_words = _row_words(reading, cells[r]) if len(row) == 1 and r < len(cells) else None
+                    prev_words, prev_head = (_row_words(reading, cells[r]) if len(row) == 1 and r < len(cells) else None), []
                 else:
-                    prev_words = _with_parent(prev_words, _row_words(reading, cells[r]) if r < len(cells) else None)
-                    label = _words_label(prev_words)
+                    own = _row_words(reading, cells[r]) if r < len(cells) else None
+                    prev_head = _parent(prev_words, prev_head, own)
+                    prev_words = own
+                    label = _words_label(prev_head + own) if own else None
                 row_unit = _extract_unit(raw_sub_row[at]) if at is not None and not joined else _extract_unit(label)
                 lab, lab_unit = (label, None) if at is not None or row_unit else _split_trailing_unit(label)
                 for c in range(len(sub_row)):
