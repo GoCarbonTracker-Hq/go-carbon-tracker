@@ -127,7 +127,7 @@ def test_seeded_workspace_scores_exactly(ws, gct, scored):
     assert got == {
         "acme-text-01": ("Found", [], None),
         "acme-text-02": ("Partial", ["period"], None),  # same year 2024, a different period end
-        "acme-text-03": ("Partial", ["period"], None),  # proposed only: never read
+        "acme-text-03": ("Found", [], None),  # period machine-inferred from the page's own "Financial Year ended" sentence (09485ee)
         "acme-text-04": ("Missed", [], "page has no current claim"),
         "acme-text-05": ("Missed", [], "no value match on the page"),  # the value is printed on pages 1 and 3
         "acme-text-06": ("Missed", [], "gold value is not a figure"),
@@ -135,9 +135,9 @@ def test_seeded_workspace_scores_exactly(ws, gct, scored):
         "acme-text-08": ("Missed", [], "no value match on the page"),  # the claim of 999 on page 3 is not current
         "acme-table-01": ("Found", [], None),  # a count noun matches a claim without a unit
         "acme-table-02": ("Missed", [], "value matches, unit does not"),  # INR crore does not
-        "acme-table-03": ("Partial", ["boundary", "period"], None),
-        "mahi-figure-01": ("Partial", ["period"], None),
-        "mahi-figure-02": ("Partial", ["period"], None),
+        "acme-table-03": ("Partial", ["boundary"], None),
+        "mahi-figure-01": ("Found", [], None),
+        "mahi-figure-02": ("Found", [], None),
     }
     assert (rows["acme-text-01"]["iou"], rows["acme-text-01"]["evidence_found"]) == (0.5, True)
     assert (rows["acme-text-02"]["iou"], rows["acme-text-02"]["evidence_found"]) == (0.49, False)
@@ -151,11 +151,11 @@ def test_seeded_workspace_scores_exactly(ws, gct, scored):
     types = {(t["company"], t["kind"]): t for t in data["types"]}
     t = types[("Acme Limited", "text")]
     assert (t["n"], t["found"], t["partial"], t["missed"], t["found_text"], t["verdict"]) == (
-        8, 1, 3, 4, "1/8 (12.5%)", "fail")
-    assert t["evidence_found_among_found"] == "1/1 (100.0%)" and t["evidence_found_among_partial"] == "0/3 (0.0%)"
+        8, 2, 2, 4, "2/8 (25.0%)", "fail")
+    assert t["evidence_found_among_found"] == "1/2 (50.0%)" and t["evidence_found_among_partial"] == "0/2 (0.0%)"
     assert t["value_and_unit_on_gold_page"] == "4/8 (50.0%)"
     assert types[("Acme Limited", "figure")]["verdict"] == "UNMEASURED"
-    assert types[("Mahi Limited", "figure")]["found_text"] == "0/2 (0.0%)"
+    assert types[("Mahi Limited", "figure")]["found_text"] == "2/2 (100.0%)"
     assert ("Mahi Limited", "BRSR", "figure") in {(g["company"], g["document_type"], g["kind"]) for g in data["document_types"]}
     assert data["runs"] == [{"row": "rung 1", "state": "scored"}, {"row": "local escalation", "state": "not run"}]
     a = data["documents"][0]
@@ -164,7 +164,7 @@ def test_seeded_workspace_scores_exactly(ws, gct, scored):
     assert data["adjudication"]["seed"] == 7 and sorted(data["adjudication"]["missed"]) == [
         "acme-table-02", "acme-text-04", "acme-text-05", "acme-text-06", "acme-text-08"]
     sample = {(s["company"], s["kind"]): s["ids"] for s in data["adjudication"]["found_sample"]}
-    assert sample[("Acme Limited", "text")] == ["acme-text-01"] and sample[("Acme Limited", "table")] == ["acme-table-01"]
+    assert sample[("Acme Limited", "text")] == ["acme-text-01", "acme-text-03"] and sample[("Acme Limited", "table")] == ["acme-table-01"]
     assert list(data)[-1] == "aggregate" and data["aggregate"][-1]["kind"] == "all"
     check("measure g2", data)
 
@@ -175,7 +175,7 @@ def test_first_line_names_version_commit_and_scorer_and_report_sits_beside_the_w
     assert r.code == 0, r.err
     first, *rest = r.out.splitlines()
     assert re.fullmatch(r"published version 1, gct commit ([0-9a-f]{40}(-dirty)?|unknown), scorer version [12]", first)
-    assert any(line.startswith("Acme Limited text: Found 1/8 (12.5%), Partial 3, Missed 4") and line.endswith("; fail")
+    assert any(line.startswith("Acme Limited text: Found 2/8 (25.0%), Partial 2, Missed 4") and line.endswith("; fail")
                for line in rest)
     data = gct("measure", "g2", "--gold", scored, "--seed", 1, "--json").data
     assert list(data)[:3] == ["published_version", "gct_commit", "scorer_version"]
@@ -194,16 +194,16 @@ def test_delta_is_attributed_to_the_scorer_or_the_extraction_never_both(ws, gct,
     assert r.code == 0, r.err
     line = r.out.splitlines()[1]
     assert line.startswith(f"Scorer delta from run {first['run_id']} (scorer version 2, published version 1): ")
-    assert "Acme Limited text Found 1/8 (12.5%) -> 1/8 (12.5%) (+0)" in line
+    assert "Acme Limited text Found 2/8 (25.0%) -> 2/8 (25.0%) (+0)" in line
     monkeypatch.setattr(g2, "SCORER_VERSION", "2")
-    scope = next(c["id"] for c in gct("claims", "list", "--doc", 1, "--json").data["claims"] if c["value_text"] == "1,234")
+    scope = next(c["id"] for c in gct("claims", "list", "--doc", 1, "--json").data["claims"] if c["value_text"] == "120")
     gct("infer", "resolve", scope, "--field", "period", "--kind", "fiscal_year", "--start", "2023-04-01",
         "--end", "2024-03-31", *WHO)
     gct("publish", "build")
     d = gct("measure", "g2", "--gold", scored, "--seed", 1, "--against", first["report_path"], "--json").data["delta"]
     text = next(t for t in d["types"] if (t["company"], t["kind"]) == ("Acme Limited", "text"))
     assert (d["attributed_to"], text["after"], text["found_change"], text["partial_change"]) == (
-        "extraction", "2/8 (25.0%)", 1, -1)
+        "extraction", "3/8 (37.5%)", 1, -1)
     monkeypatch.setattr(g2, "SCORER_VERSION", "3")
     before = set(ws.parent.glob("g2-report-*"))
     r = gct("measure", "g2", "--gold", scored, "--against", first["report_path"], "--json")
