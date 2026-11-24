@@ -7,3 +7,6 @@ dist/
 viewer/node_modules/
 # workspaces created by hand while testing
 test-workspaces/
+.env
+.DS_Store
+.brv/
